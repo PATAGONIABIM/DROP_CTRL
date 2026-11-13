@@ -174,6 +174,34 @@
             </div>
           </div>
 
+          <div class="anim-subgrid" aria-label="Animacion opcional de la regla">
+            <div class="anim-subgrid-title">ANIMACION OPCIONAL DEL PERFIL DE VENTANA (SOLO RAM · 0 EEPROM)</div>
+            <div class="field">
+              <label for="ruleAnimEffectSelect">EFECTO DE PERFIL</label>
+              <select id="ruleAnimEffectSelect" class="select">
+                <option value="">ESTATICA (SIN ANIMACION)</option>
+                <option value="fade_in_out">FADE IN / OUT (RESPIRACION)</option>
+                <option value="on_off">ON / OFF (INTERMITENCIA)</option>
+                <option value="color_shift">COLOR SHIFT (CAMBIO A -> B)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ruleAnimColorBInput">COLOR B SECUNDARIO</label>
+              <div class="swatch-wrap">
+                <input id="ruleAnimUseColorBCheck" type="checkbox" aria-label="Usar Color B en regla de ventana">
+                <input id="ruleAnimColorBInput" class="swatch" type="color" value="#ff3cb4" aria-label="Color B animacion perfil">
+              </div>
+            </div>
+            <div class="field">
+              <label for="ruleAnimSpeedInput">VELOCIDAD / PERIODO (MS)</label>
+              <input id="ruleAnimSpeedInput" class="input" type="number" min="40" max="60000" value="1800">
+            </div>
+            <div class="field">
+              <label for="ruleAnimRepeatInput">REPETICIONES (0 = CONTINUO)</label>
+              <input id="ruleAnimRepeatInput" class="input" type="number" min="0" max="1000" value="0">
+            </div>
+          </div>
+
           <div class="toolbar">
             <button id="btnSaveRule" type="button" class="btn btn-primary">GUARDAR REGLA</button>
             <button id="btnNewRule" type="button" class="btn">NUEVA REGLA</button>

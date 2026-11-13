@@ -237,6 +237,34 @@
             </div>
           </div>
 
+          <div class="anim-subgrid" aria-label="Animacion opcional de la alerta">
+            <div class="anim-subgrid-title">ANIMACION OPCIONAL DE ALERTA (SOLO RAM · 0 EEPROM)</div>
+            <div class="field">
+              <label for="alertAnimEffectSelect">EFECTO DE REGLA</label>
+              <select id="alertAnimEffectSelect" class="select">
+                <option value="">ESTATICA (SIN ANIMACION)</option>
+                <option value="fade_in_out">FADE IN / OUT (RESPIRACION)</option>
+                <option value="on_off">ON / OFF (INTERMITENCIA)</option>
+                <option value="color_shift">COLOR SHIFT (CAMBIO A -> B)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="alertAnimColorBInput">COLOR B SECUNDARIO</label>
+              <div class="swatch-wrap">
+                <input id="alertAnimUseColorBCheck" type="checkbox" aria-label="Usar Color B en alerta">
+                <input id="alertAnimColorBInput" class="swatch" type="color" value="#ff9500" aria-label="Color B animacion alerta">
+              </div>
+            </div>
+            <div class="field">
+              <label for="alertAnimSpeedInput">VELOCIDAD / PERIODO (MS)</label>
+              <input id="alertAnimSpeedInput" class="input" type="number" min="40" max="60000" value="900">
+            </div>
+            <div class="field">
+              <label for="alertAnimRepeatInput">REPETICIONES (0 = CONTINUO)</label>
+              <input id="alertAnimRepeatInput" class="input" type="number" min="0" max="1000" value="0">
+            </div>
+          </div>
+
           <div class="toolbar">
             <button id="btnSaveAlertRule" type="button" class="btn btn-primary">GUARDAR REGLA</button>
             <button id="btnClearAlertForm" type="button" class="btn">NUEVA / LIMPIAR</button>

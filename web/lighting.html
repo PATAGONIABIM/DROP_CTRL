@@ -113,7 +113,8 @@
     </section>
 
     <div class="workspace-grid">
-      <section class="card" aria-labelledby="editorCardTitle">
+      <div class="editor-stack">
+        <section class="card" aria-labelledby="editorCardTitle">
         <div class="card-head">
           <h2 id="editorCardTitle" class="card-title">EDITOR VISUAL 119 LEDs (CAPA 0 · SOLO RAM)</h2>
           <button id="btnRefresh" type="button" class="btn">SINCRONIZAR RAM</button>
@@ -198,6 +199,443 @@
           </div>
         </div>
       </section>
+
+        <section class="card" aria-labelledby="animationsCardTitle">
+          <div class="card-head">
+            <h2 id="animationsCardTitle" class="card-title">MOTOR DE ANIMACIONES EN TIEMPO REAL</h2>
+            <div class="anim-meta-badges">
+              <span id="animVolumeVal" class="badge-status mono">VOLUMEN: --</span>
+              <span id="animEngineStat" class="badge-status mono">FPS: 0.0 · TX: 0</span>
+              <span id="animEngineBadge" class="badge-status">EN REPOSO</span>
+            </div>
+          </div>
+          <div class="card-body">
+            <div class="anim-bar">
+              <label class="checkbox-field" for="animTouchReactiveCheck">
+                <input id="animTouchReactiveCheck" type="checkbox">
+                <span>MODO TACTO HIBRIDO (RAW INPUT + FADE/ONDA)</span>
+              </label>
+              <div class="anim-actions-inline">
+                <button id="btnSimTouch" type="button" class="btn btn-sm">PROBAR PULSO TACTO</button>
+                <button id="btnTestVol25" type="button" class="btn btn-sm">SIMULAR VOL 25%</button>
+                <button id="btnTestVol85" type="button" class="btn btn-sm">SIMULAR VOL 85%</button>
+                <button id="btnTestVolMute" type="button" class="btn btn-sm">SIMULAR MUTE</button>
+                <button id="btnTestVolLive" type="button" class="btn btn-sm">VOLUMEN VIVO</button>
+                <button id="btnStopAllAnimations" type="button" class="btn btn-sm">DETENER TODAS (0 EEPROM)</button>
+              </div>
+            </div>
+
+            <div class="anim-preset-row" aria-label="Presets de animacion en RAM">
+              <span class="muted mono">PRESETS:</span>
+              <button id="btnAnimPresetVolume" type="button" class="chip" data-anim-preset="volume_f1_f12_osd">F1..F12 VOLUMEN (OSD)</button>
+              <button id="btnAnimPresetTouchRipple" type="button" class="chip" data-anim-preset="touch_ripple_all">TACTO ONDA (87)</button>
+              <button id="btnAnimPresetTouchBurst" type="button" class="chip" data-anim-preset="touch_chassis_burst">TACTO CHASIS (32)</button>
+              <button id="btnAnimPresetChassisWave" type="button" class="chip" data-anim-preset="chassis_wave_cyan_magenta">CHASIS CIAN/MAGENTA</button>
+              <button id="btnAnimPresetKeysBreathing" type="button" class="chip" data-anim-preset="keys_breathing_cyan">TECLAS RESPIRACION</button>
+            </div>
+
+            <div class="chip-row" aria-label="Atajos de destino y orden de seleccion">
+              <button type="button" class="chip" data-anim-chip="single_key">TECLA ACTUAL</button>
+              <button id="btnAnimUseSelection" type="button" class="chip" data-anim-chip="selection">SELECCION ACTUAL (0)</button>
+              <button type="button" class="chip" data-anim-chip="all_keys">TODAS (87)</button>
+              <button type="button" class="chip" data-anim-chip="chassis_all">PERIMETRO (32)</button>
+              <button type="button" class="chip" data-anim-chip="underglow_front">FRONTAL</button>
+              <button type="button" class="chip" data-anim-chip="underglow_left">IZQUIERDA</button>
+              <button type="button" class="chip" data-anim-chip="underglow_back">TRASERA</button>
+              <button type="button" class="chip" data-anim-chip="underglow_right">DERECHA</button>
+              <button type="button" class="chip" data-anim-chip="f_row_order">F1..F12 VOLUMEN</button>
+              <button type="button" class="chip" data-anim-chip="wasd">WASD</button>
+              <button type="button" class="chip" data-anim-chip="arrows">FLECHAS</button>
+              <button type="button" class="chip" data-anim-chip="indicators">INDICADORES</button>
+              <button id="btnAnimClearOrder" type="button" class="chip">LIMPIAR ORDEN</button>
+            </div>
+
+            <div class="anim-grid">
+              <div class="field">
+                <label for="animTrackIdInput">ID PISTA (OPCIONAL)</label>
+                <input id="animTrackIdInput" class="input" type="text" placeholder="auto-slug">
+              </div>
+              <div class="field">
+                <label for="animTrackNameInput">NOMBRE PISTA</label>
+                <input id="animTrackNameInput" class="input" type="text" value="Pista RAM">
+              </div>
+              <div class="field">
+                <label for="animScopeSelect">AMBITO / DESTINO LOGICO</label>
+                <select id="animScopeSelect" class="select">
+                  <option value="compositor_layer">CAPA COMPOSITOR</option>
+                  <option value="hardware_layer">CAPA QMK (L1..L7)</option>
+                  <option value="alert_rule">REGLA ALERTA</option>
+                  <option value="whatsapp_rule">REGLA WHATSAPP</option>
+                  <option value="window_rule">PERFIL VENTANA</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animScopeIdSelect">CAPA / ID OBJETIVO</label>
+                <select id="animScopeIdSelect" class="select">
+                  <option value="base">base (L0)</option>
+                  <option value="app_profile">app_profile</option>
+                  <option value="alert">alert</option>
+                  <option value="whatsapp">whatsapp</option>
+                  <option value="osd">osd</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animTargetModeSelect">MODO DE LEDS</label>
+                <select id="animTargetModeSelect" class="select">
+                  <option value="region">REGION PREDEFINIDA</option>
+                  <option value="single_key">TECLA UNICA</option>
+                  <option value="multi_key">MULTIPLES TECLAS (ORDEN CLIC)</option>
+                  <option value="custom_order">ORDEN PERSONALIZADO</option>
+                  <option value="all_keys">TODAS LAS TECLAS (87)</option>
+                  <option value="chassis_all">PERIMETRO CHASIS (32)</option>
+                </select>
+              </div>
+              <div id="animRegionWrap" class="field">
+                <label for="animRegionSelect">REGION LED</label>
+                <select id="animRegionSelect" class="select">
+                  <option value="all">all (119 LEDs)</option>
+                  <option value="keys">keys (87 teclas)</option>
+                  <option value="underglow">underglow (32 chasis)</option>
+                  <option value="underglow_front">underglow_front</option>
+                  <option value="underglow_left">underglow_left</option>
+                  <option value="underglow_back">underglow_back</option>
+                  <option value="underglow_right">underglow_right</option>
+                  <option value="f_row">f_row (F1..F12)</option>
+                  <option value="wasd">wasd</option>
+                  <option value="arrows">arrows</option>
+                  <option value="indicators">indicators</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animEffectSelect">EFECTO</label>
+                <select id="animEffectSelect" class="select">
+                  <option value="fade_in_out">fade_in_out (Respiracion / Pulso)</option>
+                  <option value="on_off">on_off (Intermitencia)</option>
+                  <option value="color_shift">color_shift (Cambio / Onda / Espectro)</option>
+                  <option value="touch_reactive">touch_reactive (Tacto / Onda)</option>
+                  <option value="volume_meter">volume_meter (Volumen WASAPI)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animBlendSelect">MEZCLA</label>
+                <select id="animBlendSelect" class="select">
+                  <option value="alpha">alpha (Sobreponer)</option>
+                  <option value="additive">additive (Aditivo)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animPriorityInput">PRIORIDAD PISTA</label>
+                <input id="animPriorityInput" class="input" type="number" min="-1000" max="10000" value="200">
+              </div>
+              <div id="animLedOrderWrap" class="field anim-field-wide">
+                <label for="animLedOrderText">INDICES LED EN ORDEN DE CLIC (0..118)</label>
+                <input id="animLedOrderText" class="input" type="text" placeholder="Ej: 1, 2, 3... o usa SELECCION ACTUAL">
+              </div>
+              <div class="field anim-field-wide">
+                <label for="animEnabledCheck">ESTADO DE PISTA</label>
+                <label class="checkbox-field" for="animEnabledCheck">
+                  <input id="animEnabledCheck" type="checkbox" checked>
+                  <span>PISTA ACTIVA AL GUARDAR</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="animLedOrderPreview" class="anim-order-note">
+              Orden capturado: usa el lienzo o un atajo para fijar teclas/chasis sin reordenar.
+            </div>
+
+            <div id="animGroupFade" class="anim-subgrid">
+              <div class="anim-subgrid-title">PARAMETROS FADE IN / OUT (MIN ALPHA 0..255)</div>
+              <div class="field">
+                <label for="animFadeColorInput">COLOR A</label>
+                <div class="swatch-wrap">
+                  <input id="animFadeColorInput" class="swatch" type="color" value="#00dcff" aria-label="Color A fade">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animFadeUseColorBCheck">COLOR B (OPCIONAL)</label>
+                <div class="swatch-wrap">
+                  <input id="animFadeUseColorBCheck" type="checkbox" aria-label="Usar Color B en fade">
+                  <input id="animFadeColorBInput" class="swatch" type="color" value="#ff3cb4" aria-label="Color B fade">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animFadePeriodInput">PERIODO (MS)</label>
+                <input id="animFadePeriodInput" class="input" type="number" min="10" max="60000" value="2200">
+              </div>
+              <div class="field">
+                <label for="animFadeMinAlphaInput">MIN ALPHA (0..255)</label>
+                <input id="animFadeMinAlphaInput" class="input" type="number" min="0" max="255" value="24">
+              </div>
+              <div class="field">
+                <label for="animFadeCurveSelect">CURVA</label>
+                <select id="animFadeCurveSelect" class="select">
+                  <option value="sine">sine</option>
+                  <option value="ease_in_out">ease_in_out</option>
+                  <option value="triangle">triangle</option>
+                  <option value="linear">linear</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animFadeRepeatInput">REPETICIONES (0 = LOOP)</label>
+                <input id="animFadeRepeatInput" class="input" type="number" min="0" max="1000" value="0">
+              </div>
+              <div class="field">
+                <label for="animFadeInMsInput">FADE IN (MS OPC.)</label>
+                <input id="animFadeInMsInput" class="input" type="number" min="0" max="60000" placeholder="auto">
+              </div>
+              <div class="field">
+                <label for="animFadeHoldMsInput">HOLD (MS OPC.)</label>
+                <input id="animFadeHoldMsInput" class="input" type="number" min="0" max="60000" placeholder="0">
+              </div>
+              <div class="field">
+                <label for="animFadeOutMsInput">FADE OUT (MS OPC.)</label>
+                <input id="animFadeOutMsInput" class="input" type="number" min="0" max="60000" placeholder="auto">
+              </div>
+              <div class="field">
+                <label for="animFadeOnceCheck">CICLO UNICO</label>
+                <label class="checkbox-field" for="animFadeOnceCheck">
+                  <input id="animFadeOnceCheck" type="checkbox">
+                  <span>UNA VEZ (ONCE)</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="animGroupOnOff" class="anim-subgrid is-hidden">
+              <div class="anim-subgrid-title">PARAMETROS ON / OFF</div>
+              <div class="field">
+                <label for="animOnOffColorOnInput">COLOR ENCENDIDO</label>
+                <div class="swatch-wrap">
+                  <input id="animOnOffColorOnInput" class="swatch" type="color" value="#ff3b30" aria-label="Color ON">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animOnOffUseColorOffCheck">COLOR OFF (SI NO, TRANSP.)</label>
+                <div class="swatch-wrap">
+                  <input id="animOnOffUseColorOffCheck" type="checkbox" aria-label="Usar Color OFF">
+                  <input id="animOnOffColorOffInput" class="swatch" type="color" value="#101828" aria-label="Color OFF">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animOnOffOnMsInput">TIEMPO ON (MS)</label>
+                <input id="animOnOffOnMsInput" class="input" type="number" min="10" max="60000" value="400">
+              </div>
+              <div class="field">
+                <label for="animOnOffOffMsInput">TIEMPO OFF (MS)</label>
+                <input id="animOnOffOffMsInput" class="input" type="number" min="10" max="60000" value="400">
+              </div>
+              <div class="field">
+                <label for="animOnOffEdgeMsInput">BORDE SUAVE (MS)</label>
+                <input id="animOnOffEdgeMsInput" class="input" type="number" min="0" max="10000" value="40">
+              </div>
+              <div class="field">
+                <label for="animOnOffRepeatInput">REPETICIONES (0 = LOOP)</label>
+                <input id="animOnOffRepeatInput" class="input" type="number" min="0" max="1000" value="0">
+              </div>
+            </div>
+
+            <div id="animGroupColorShift" class="anim-subgrid is-hidden">
+              <div class="anim-subgrid-title">PARAMETROS COLOR SHIFT (SINCRONIZADO / ESPECTRO / ONDA ESPACIAL)</div>
+              <div class="field">
+                <label for="animShiftSubmodeSelect">SUBMODO</label>
+                <select id="animShiftSubmodeSelect" class="select">
+                  <option value="sync_palette">sync_palette</option>
+                  <option value="spectrum">spectrum</option>
+                  <option value="spatial_wave">spatial_wave</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animShiftColor1Input">COLOR 1</label>
+                <div class="swatch-wrap">
+                  <input id="animShiftColor1Input" class="swatch" type="color" value="#00dcff" aria-label="Color Shift 1">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animShiftColor2Input">COLOR 2</label>
+                <div class="swatch-wrap">
+                  <input id="animShiftColor2Input" class="swatch" type="color" value="#ff3cb4" aria-label="Color Shift 2">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animShiftUseColor3Check">COLOR 3 (OPCIONAL)</label>
+                <div class="swatch-wrap">
+                  <input id="animShiftUseColor3Check" type="checkbox" aria-label="Usar Color 3">
+                  <input id="animShiftColor3Input" class="swatch" type="color" value="#ffd000" aria-label="Color Shift 3">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animShiftPeriodInput">PERIODO (MS)</label>
+                <input id="animShiftPeriodInput" class="input" type="number" min="20" max="60000" value="3200">
+              </div>
+              <div class="field">
+                <label for="animShiftAxisSelect">EJE ESPACIAL</label>
+                <select id="animShiftAxisSelect" class="select">
+                  <option value="x">x (Izquierda -> Derecha)</option>
+                  <option value="ltr">ltr</option>
+                  <option value="rtl">rtl</option>
+                  <option value="y">y (Arriba -> Abajo)</option>
+                  <option value="radial">radial</option>
+                  <option value="order">order (Orden de seleccion)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animShiftCyclesInput">CICLOS ONDA</label>
+                <input id="animShiftCyclesInput" class="input" type="number" min="0.1" max="20" step="0.25" value="1.5">
+              </div>
+              <div class="field">
+                <label for="animShiftAlphaInput">ALPHA (0..255)</label>
+                <input id="animShiftAlphaInput" class="input" type="number" min="0" max="255" value="255">
+              </div>
+              <div class="field">
+                <label for="animShiftRepeatInput">REPETICIONES (0 = LOOP)</label>
+                <input id="animShiftRepeatInput" class="input" type="number" min="0" max="1000" value="0">
+              </div>
+              <div class="field">
+                <label for="animShiftReverseCheck">SENTIDO INVERSO</label>
+                <label class="checkbox-field" for="animShiftReverseCheck">
+                  <input id="animShiftReverseCheck" type="checkbox">
+                  <span>REVERSE</span>
+                </label>
+              </div>
+            </div>
+
+            <div id="animGroupTouch" class="anim-subgrid is-hidden">
+              <div class="anim-subgrid-title">PARAMETROS TOUCH REACTIVE (HYBRID PRESSED + FADE)</div>
+              <div class="field">
+                <label for="animTouchSubmodeSelect">SUBMODO TACTO</label>
+                <select id="animTouchSubmodeSelect" class="select">
+                  <option value="ripple">ripple (Onda radial)</option>
+                  <option value="key_fade">key_fade (Tecla pulsada)</option>
+                  <option value="target_burst">target_burst (Destino / Chasis)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animTouchColorInput">COLOR PULSO</label>
+                <div class="swatch-wrap">
+                  <input id="animTouchColorInput" class="swatch" type="color" value="#00f0ff" aria-label="Color pulso tacto">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animTouchUseColorBCheck">COLOR B FINAL</label>
+                <div class="swatch-wrap">
+                  <input id="animTouchUseColorBCheck" type="checkbox" aria-label="Usar color final tacto">
+                  <input id="animTouchColorBInput" class="swatch" type="color" value="#ff50b4" aria-label="Color B tacto">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animTouchAttackMsInput">ATTACK (MS)</label>
+                <input id="animTouchAttackMsInput" class="input" type="number" min="0" max="10000" value="20">
+              </div>
+              <div class="field">
+                <label for="animTouchHoldMsInput">HOLD (MS)</label>
+                <input id="animTouchHoldMsInput" class="input" type="number" min="0" max="10000" value="60">
+              </div>
+              <div class="field">
+                <label for="animTouchFadeOutMsInput">FADE OUT (MS)</label>
+                <input id="animTouchFadeOutMsInput" class="input" type="number" min="10" max="30000" value="520">
+              </div>
+              <div class="field">
+                <label for="animTouchSpeedInput">VELOCIDAD ONDA (PX/S)</label>
+                <input id="animTouchSpeedInput" class="input" type="number" min="1" max="2000" value="150">
+              </div>
+              <div class="field">
+                <label for="animTouchWidthInput">ANCHO ANILLO (PX)</label>
+                <input id="animTouchWidthInput" class="input" type="number" min="1" max="500" value="36">
+              </div>
+              <div class="field">
+                <label for="animTouchCurveSelect">CURVA TACTO</label>
+                <select id="animTouchCurveSelect" class="select">
+                  <option value="ease_in_out">ease_in_out</option>
+                  <option value="sine">sine</option>
+                  <option value="triangle">triangle</option>
+                  <option value="linear">linear</option>
+                </select>
+              </div>
+            </div>
+
+            <div id="animGroupVolume" class="anim-subgrid is-hidden">
+              <div class="anim-subgrid-title">PARAMETROS VOLUME METER (WASAPI MAESTRO + OSD F1..F12)</div>
+              <div class="field">
+                <label for="animVolSubmodeSelect">SUBMODO VOLUMEN</label>
+                <select id="animVolSubmodeSelect" class="select">
+                  <option value="bar_and_color_shift">bar_and_color_shift</option>
+                  <option value="bar_gradient">bar_gradient</option>
+                  <option value="uniform_color_shift">uniform_color_shift</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animVolDisplayModeSelect">VISIBILIDAD</label>
+                <select id="animVolDisplayModeSelect" class="select">
+                  <option value="osd">osd (Aparece al cambiar volumen)</option>
+                  <option value="always">always (Siempre visible)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="animVolColorLowInput">COLOR BAJO</label>
+                <div class="swatch-wrap">
+                  <input id="animVolColorLowInput" class="swatch" type="color" value="#00dc8c" aria-label="Color volumen bajo">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animVolColorMidInput">COLOR MEDIO</label>
+                <div class="swatch-wrap">
+                  <input id="animVolColorMidInput" class="swatch" type="color" value="#ffc800" aria-label="Color volumen medio">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animVolColorHighInput">COLOR ALTO</label>
+                <div class="swatch-wrap">
+                  <input id="animVolColorHighInput" class="swatch" type="color" value="#ff2d2d" aria-label="Color volumen alto">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animVolMuteColorInput">COLOR MUTE</label>
+                <div class="swatch-wrap">
+                  <input id="animVolMuteColorInput" class="swatch" type="color" value="#ff2828" aria-label="Color silencio">
+                </div>
+              </div>
+              <div class="field">
+                <label for="animVolFadeInMsInput">OSD FADE IN (MS)</label>
+                <input id="animVolFadeInMsInput" class="input" type="number" min="0" max="10000" value="140">
+              </div>
+              <div class="field">
+                <label for="animVolHoldMsInput">OSD HOLD (MS)</label>
+                <input id="animVolHoldMsInput" class="input" type="number" min="0" max="60000" value="1800">
+              </div>
+              <div class="field">
+                <label for="animVolFadeOutMsInput">OSD FADE OUT (MS)</label>
+                <input id="animVolFadeOutMsInput" class="input" type="number" min="0" max="30000" value="900">
+              </div>
+            </div>
+
+            <div class="toolbar">
+              <button id="btnSaveAnimationTrack" type="button" class="btn btn-primary">GUARDAR / ACTIVAR PISTA EN RAM</button>
+              <button id="btnResetAnimationForm" type="button" class="btn">NUEVA PISTA</button>
+              <span id="animActionNotice" class="action-note" aria-live="polite">Motor RAM activo · 0 EEPROM</span>
+            </div>
+
+            <div class="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>PISTA / ID</th>
+                    <th>DESTINO</th>
+                    <th>EFECTO</th>
+                    <th>LEDs / ORDEN</th>
+                    <th>ESTADO</th>
+                    <th>ACCIONES</th>
+                  </tr>
+                </thead>
+                <tbody id="animTracksBody">
+                  <tr>
+                    <td colspan="6" class="muted">Sin pistas registradas en RAM.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <div class="side-stack">
         <section class="card" aria-labelledby="presetsCardTitle">

@@ -169,6 +169,34 @@
             </div>
           </div>
 
+          <div class="anim-subgrid" aria-label="Animacion opcional de WhatsApp">
+            <div class="anim-subgrid-title">ANIMACION OPCIONAL DEL INDICADOR WHATSAPP (SOLO RAM · 0 EEPROM)</div>
+            <div class="field">
+              <label for="waAnimEffectSelect">EFECTO DE NOTIFICACION</label>
+              <select id="waAnimEffectSelect" class="select">
+                <option value="">ESTATICA (SIN ANIMACION)</option>
+                <option value="fade_in_out">FADE IN / OUT (RESPIRACION)</option>
+                <option value="on_off">ON / OFF (PARPADEO)</option>
+                <option value="color_shift">COLOR SHIFT (CAMBIO A -> B)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="waAnimColorBInput">COLOR B SECUNDARIO</label>
+              <div class="swatch-wrap">
+                <input id="waAnimUseColorBCheck" type="checkbox" aria-label="Usar Color B en WhatsApp">
+                <input id="waAnimColorBInput" class="swatch" type="color" value="#00dcff" aria-label="Color B animacion WhatsApp">
+              </div>
+            </div>
+            <div class="field">
+              <label for="waAnimSpeedInput">VELOCIDAD / PERIODO (MS)</label>
+              <input id="waAnimSpeedInput" class="input" type="number" min="40" max="60000" value="1400">
+            </div>
+            <div class="field">
+              <label for="waAnimRepeatInput">REPETICIONES (0 = CONTINUO)</label>
+              <input id="waAnimRepeatInput" class="input" type="number" min="0" max="1000" value="0">
+            </div>
+          </div>
+
           <div class="toolbar">
             <button id="btnSaveWaConfig" type="button" class="btn btn-primary">GUARDAR CONFIGURACION</button>
             <button id="btnApply" type="button" class="btn">PROBAR INDICADOR EN RAM</button>

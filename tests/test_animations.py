@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import queue
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -2656,6 +2659,120 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
             )
         )
         self.assertEqual(self.transport.eeprom_saves, 0)
+
+
+class TestAnimationsUiDecouplingContract(unittest.TestCase):
+    def test_html_views_expose_animation_controls_with_strict_decoupling(self) -> None:
+        web_dir = PROJECT_ROOT / "web"
+        emoji_re = re.compile(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]")
+        inline_event_re = re.compile(r"\bon[a-z]+\s*=", re.IGNORECASE)
+        script_re = re.compile(r"<script\b[^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL)
+
+        for fname in (
+            "index.html",
+            "lighting.html",
+            "profiles.html",
+            "alerts.html",
+            "whatsapp.html",
+            "brightness.html",
+        ):
+            raw = (web_dir / fname).read_text(encoding="utf-8")
+            self.assertNotIn("<style", raw.lower(), f"<style> detectado en {fname}")
+            self.assertNotIn("style=", raw.lower(), f"style= inline detectado en {fname}")
+            self.assertIsNone(
+                inline_event_re.search(raw),
+                f"Handler inline on*= detectado en {fname}",
+            )
+            self.assertIsNone(emoji_re.search(raw), f"Emoji detectado en {fname}")
+
+            scripts = script_re.findall(raw)
+            self.assertEqual(len(scripts), 2, f"Scripts inesperados en {fname}")
+            self.assertEqual(scripts[0].strip(), "")
+            self.assertIn("DOMContentLoaded", scripts[1])
+            self.assertIn("window.CtrlStudio.init", scripts[1])
+            self.assertLessEqual(len(scripts[1].strip().splitlines()), 3)
+
+        lighting = (web_dir / "lighting.html").read_text(encoding="utf-8")
+        alerts = (web_dir / "alerts.html").read_text(encoding="utf-8")
+        whatsapp = (web_dir / "whatsapp.html").read_text(encoding="utf-8")
+        profiles = (web_dir / "profiles.html").read_text(encoding="utf-8")
+        style_css = (web_dir / "style.css").read_text(encoding="utf-8")
+        core_js = (web_dir / "core.js").read_text(encoding="utf-8")
+
+        self.assertIsNone(emoji_re.search(style_css), "Emoji detectado en web/style.css")
+        self.assertIsNone(emoji_re.search(core_js), "Emoji detectado en web/core.js")
+
+        for req_id in (
+            "animationsCardTitle",
+            "animTouchReactiveCheck",
+            "animVolumeVal",
+            "animEngineBadge",
+            "animEngineStat",
+            "animScopeSelect",
+            "animTargetModeSelect",
+            "animEffectSelect",
+            "animFadeMinAlphaInput",
+            "btnAnimUseSelection",
+            "btnSaveAnimationTrack",
+            "btnAnimPresetVolume",
+            "btnStopAllAnimations",
+            "btnSimTouch",
+            "btnTestVol25",
+            "btnTestVol85",
+            "animTracksBody",
+        ):
+            self.assertIn(f'id="{req_id}"', lighting, f"Falta id={req_id} en lighting.html")
+
+        for chip_label in ("TECLA ACTUAL", "TODAS (87)", "PERIMETRO (32)", "F1..F12 VOLUMEN"):
+            self.assertIn(chip_label, lighting)
+
+        for req_id in (
+            "alertAnimEffectSelect",
+            "alertAnimColorBInput",
+            "alertAnimSpeedInput",
+            "alertAnimRepeatInput",
+        ):
+            self.assertIn(f'id="{req_id}"', alerts, f"Falta id={req_id} en alerts.html")
+
+        for req_id in (
+            "waAnimEffectSelect",
+            "waAnimColorBInput",
+            "waAnimSpeedInput",
+            "waAnimRepeatInput",
+        ):
+            self.assertIn(f'id="{req_id}"', whatsapp, f"Falta id={req_id} en whatsapp.html")
+
+        for req_id in (
+            "ruleAnimEffectSelect",
+            "ruleAnimColorBInput",
+            "ruleAnimSpeedInput",
+            "ruleAnimRepeatInput",
+        ):
+            self.assertIn(f'id="{req_id}"', profiles, f"Falta id={req_id} en profiles.html")
+
+        for css_cls in (".anim-bar", ".anim-grid", ".anim-preset-row", ".anim-subgrid"):
+            self.assertIn(css_cls, style_css)
+
+        for js_marker in (
+            "/api/animations",
+            "animations_updated",
+            "animation_frame",
+            "onAnimationsUpdated",
+            "onAnimationFrame",
+            "Array.from(selected)",
+            "min_alpha",
+        ):
+            self.assertIn(js_marker, core_js)
+
+        node_bin = shutil.which("node")
+        if node_bin:
+            proc = subprocess.run(
+                [node_bin, "--check", str(web_dir / "core.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, f"node --check fallo: {proc.stderr}")
 
 
 if __name__ == "__main__":

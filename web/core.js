@@ -60,6 +60,145 @@
     return `#${clamp(r)}${clamp(g)}${clamp(b)}`;
   }
 
+  const ANIM_LED_REGIONS = {
+    all: Array.from({ length: 119 }, (_v, i) => i),
+    keys: Array.from({ length: 87 }, (_v, i) => i),
+    underglow: Array.from({ length: 32 }, (_v, i) => 87 + i),
+    underglow_front: Array.from({ length: 13 }, (_v, i) => 87 + i),
+    underglow_left: [100, 101, 102],
+    underglow_back: Array.from({ length: 13 }, (_v, i) => 103 + i),
+    underglow_right: [116, 117, 118],
+    f_row: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+    wasd: [35, 51, 52, 53],
+    arrows: [75, 84, 85, 86],
+    indicators: [14, 50],
+  };
+
+  function parseOrderedLedIndices(rawText) {
+    const tokens = String(rawText || "")
+      .split(/[\s,;]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const out = [];
+    for (const tok of tokens) {
+      const n = Number(tok);
+      if (Number.isInteger(n) && n >= 0 && n <= 118 && !out.includes(n)) {
+        out.push(n);
+      }
+    }
+    return out;
+  }
+
+  function formatRuleAnimationText(spec) {
+    if (!spec || typeof spec !== "object" || !spec.effect) return "";
+    const p = spec.params && typeof spec.params === "object" ? spec.params : spec;
+    const ms = p.period_ms !== undefined
+      ? Math.round(Number(p.period_ms))
+      : p.on_ms !== undefined || p.off_ms !== undefined
+        ? Math.round(Number(p.on_ms || 0) + Number(p.off_ms || 0))
+        : 0;
+    return ` · ${spec.effect}${ms > 0 ? ` ${ms}ms` : ""}`;
+  }
+
+  function createRuleAnimationController(cfg) {
+    const defColorB = cfg.defaultColorB || "#ff9500";
+    const defSpeed = Number(cfg.defaultSpeedMs || 1000);
+
+    function syncEnabled() {
+      const eff = cfg.effectSelect ? String(cfg.effectSelect.value || "").trim().toLowerCase() : "";
+      const isStatic = !eff || eff === "static" || eff === "none";
+      if (cfg.useColorBCheck) {
+        cfg.useColorBCheck.disabled = isStatic || eff === "color_shift";
+        if (eff === "color_shift") cfg.useColorBCheck.checked = true;
+      }
+      if (cfg.colorBInput) cfg.colorBInput.disabled = isStatic;
+      if (cfg.speedInput) cfg.speedInput.disabled = isStatic;
+      if (cfg.repeatInput) cfg.repeatInput.disabled = isStatic;
+    }
+
+    function reset() {
+      if (cfg.effectSelect) cfg.effectSelect.value = "";
+      if (cfg.useColorBCheck) cfg.useColorBCheck.checked = false;
+      if (cfg.colorBInput) cfg.colorBInput.value = defColorB;
+      if (cfg.speedInput) cfg.speedInput.value = String(defSpeed);
+      if (cfg.repeatInput) cfg.repeatInput.value = "0";
+      syncEnabled();
+    }
+
+    function apply(spec) {
+      if (!spec || typeof spec !== "object" || !spec.effect) {
+        reset();
+        return;
+      }
+      const eff = String(spec.effect || "").trim().toLowerCase();
+      if (!eff || eff === "static" || eff === "none") {
+        reset();
+        return;
+      }
+      const p = spec.params && typeof spec.params === "object" ? spec.params : spec;
+      if (cfg.effectSelect) cfg.effectSelect.value = eff;
+
+      let colB = p.color_b || spec.color_b || p.color_off || spec.color_off || null;
+      if (!colB && Array.isArray(p.colors) && p.colors.length >= 2) colB = p.colors[1];
+      const hasColB = Array.isArray(colB) && colB.length >= 3 && (Number(colB[3] ?? 255) > 0 || eff === "color_shift");
+      if (cfg.useColorBCheck) cfg.useColorBCheck.checked = Boolean(hasColB || eff === "color_shift");
+      if (cfg.colorBInput) {
+        cfg.colorBInput.value = Array.isArray(colB) && colB.length >= 3
+          ? rgbToHex(colB[0], colB[1], colB[2])
+          : defColorB;
+      }
+
+      let speedMs = defSpeed;
+      if (p.period_ms !== undefined && p.period_ms !== null) {
+        speedMs = Math.max(40, Math.round(Number(p.period_ms) || defSpeed));
+      } else if (p.on_ms !== undefined || p.off_ms !== undefined) {
+        speedMs = Math.max(40, Math.round((Number(p.on_ms || 400) + Number(p.off_ms || 400)) || defSpeed));
+      } else if (p.speed !== undefined && p.speed !== null) {
+        const sp = Number(p.speed) || 1;
+        speedMs = Math.max(40, Math.round((eff === "on_off" ? 1000 : 1200) / sp));
+      }
+      if (cfg.speedInput) cfg.speedInput.value = String(speedMs);
+
+      const rep = Number(p.repeat_count ?? spec.repeat_count ?? 0) || 0;
+      if (cfg.repeatInput) cfg.repeatInput.value = String(Math.max(0, Math.round(rep)));
+      syncEnabled();
+    }
+
+    function read() {
+      const eff = cfg.effectSelect ? String(cfg.effectSelect.value || "").trim().toLowerCase() : "";
+      if (!eff || eff === "static" || eff === "none") return null;
+      const speedMs = Math.max(40, Math.min(60000, Math.round(Number(cfg.speedInput ? cfg.speedInput.value : defSpeed) || defSpeed)));
+      const repeatCount = Math.max(0, Math.min(1000, Math.round(Number(cfg.repeatInput ? cfg.repeatInput.value : 0) || 0)));
+      const useB = Boolean(cfg.useColorBCheck && cfg.useColorBCheck.checked);
+      const colB = hexToRgba(cfg.colorBInput ? cfg.colorBInput.value : defColorB, 255);
+
+      if (eff === "fade_in_out") {
+        const out = { effect: "fade_in_out", period_ms: speedMs, min_alpha: 0, curve: "sine", repeat_count: repeatCount };
+        if (useB) out.color_b = colB;
+        return out;
+      }
+      if (eff === "on_off") {
+        const halfMs = Math.max(20, Math.round(speedMs / 2));
+        const out = { effect: "on_off", on_ms: halfMs, off_ms: halfMs, edge_ms: 20, repeat_count: repeatCount };
+        if (useB) out.color_off = colB;
+        return out;
+      }
+      if (eff === "color_shift") {
+        return { effect: "color_shift", submode: "sync_palette", period_ms: speedMs, color_b: colB, repeat_count: repeatCount };
+      }
+      return { effect: eff, period_ms: speedMs, repeat_count: repeatCount };
+    }
+
+    if (cfg.effectSelect) cfg.effectSelect.addEventListener("change", syncEnabled);
+    if (cfg.colorBInput && cfg.useColorBCheck) {
+      cfg.colorBInput.addEventListener("input", () => {
+        cfg.useColorBCheck.checked = true;
+      });
+    }
+    syncEnabled();
+    return { reset, apply, read, syncEnabled };
+  }
+
   function formatPixelCss(px) {
     if (!px || px.length < 4) return "#f1f1ee";
     const [r, g, b, a] = px;
@@ -296,6 +435,14 @@
     source.addEventListener("usb_reconnected", (ev) => {
       const data = parseData(ev);
       if (data && handlers.onUsbReconnected) handlers.onUsbReconnected(data);
+    });
+    source.addEventListener("animations_updated", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onAnimationsUpdated) handlers.onAnimationsUpdated(data);
+    });
+    source.addEventListener("animation_frame", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onAnimationFrame) handlers.onAnimationFrame(data);
     });
     source.addEventListener("system_updated", (ev) => {
       const data = parseData(ev);
@@ -595,6 +742,17 @@
         }
         if (cb.onUsbReconnected) cb.onUsbReconnected(data);
       },
+      onAnimationsUpdated: (data) => {
+        if (cb.onAnimationsUpdated) cb.onAnimationsUpdated(data);
+      },
+      onAnimationFrame: (data) => {
+        if (data && Array.isArray(data.pixels) && Number(shared.activeLayer || 0) === 0) {
+          shared.pixels = data.pixels;
+          updateKeyboardPixels(els.kbdGrid, shared.pixels);
+          updateInspector(shared.selectedLed);
+        }
+        if (cb.onAnimationFrame) cb.onAnimationFrame(data);
+      },
       onSystemUpdated: (data) => {
         if (cb.onSystemUpdated) cb.onSystemUpdated(data);
       },
@@ -830,6 +988,90 @@
       eepromConfirmBox: document.getElementById("eepromConfirmBox"),
       btnEepromConfirm: document.getElementById("btnEepromConfirm"),
       btnEepromCancel: document.getElementById("btnEepromCancel"),
+      animVolumeVal: document.getElementById("animVolumeVal"),
+      animEngineStat: document.getElementById("animEngineStat"),
+      animEngineBadge: document.getElementById("animEngineBadge"),
+      animTouchReactiveCheck: document.getElementById("animTouchReactiveCheck"),
+      btnSimTouch: document.getElementById("btnSimTouch"),
+      btnTestVol25: document.getElementById("btnTestVol25"),
+      btnTestVol85: document.getElementById("btnTestVol85"),
+      btnTestVolMute: document.getElementById("btnTestVolMute"),
+      btnTestVolLive: document.getElementById("btnTestVolLive"),
+      btnStopAllAnimations: document.getElementById("btnStopAllAnimations"),
+      btnAnimPresetVolume: document.getElementById("btnAnimPresetVolume"),
+      btnAnimUseSelection: document.getElementById("btnAnimUseSelection"),
+      btnAnimClearOrder: document.getElementById("btnAnimClearOrder"),
+      animTrackIdInput: document.getElementById("animTrackIdInput"),
+      animTrackNameInput: document.getElementById("animTrackNameInput"),
+      animScopeSelect: document.getElementById("animScopeSelect"),
+      animScopeIdSelect: document.getElementById("animScopeIdSelect"),
+      animTargetModeSelect: document.getElementById("animTargetModeSelect"),
+      animRegionWrap: document.getElementById("animRegionWrap"),
+      animRegionSelect: document.getElementById("animRegionSelect"),
+      animEffectSelect: document.getElementById("animEffectSelect"),
+      animBlendSelect: document.getElementById("animBlendSelect"),
+      animPriorityInput: document.getElementById("animPriorityInput"),
+      animLedOrderWrap: document.getElementById("animLedOrderWrap"),
+      animLedOrderText: document.getElementById("animLedOrderText"),
+      animLedOrderPreview: document.getElementById("animLedOrderPreview"),
+      animEnabledCheck: document.getElementById("animEnabledCheck"),
+      animGroupFade: document.getElementById("animGroupFade"),
+      animFadeColorInput: document.getElementById("animFadeColorInput"),
+      animFadeUseColorBCheck: document.getElementById("animFadeUseColorBCheck"),
+      animFadeColorBInput: document.getElementById("animFadeColorBInput"),
+      animFadePeriodInput: document.getElementById("animFadePeriodInput"),
+      animFadeMinAlphaInput: document.getElementById("animFadeMinAlphaInput"),
+      animFadeCurveSelect: document.getElementById("animFadeCurveSelect"),
+      animFadeRepeatInput: document.getElementById("animFadeRepeatInput"),
+      animFadeInMsInput: document.getElementById("animFadeInMsInput"),
+      animFadeHoldMsInput: document.getElementById("animFadeHoldMsInput"),
+      animFadeOutMsInput: document.getElementById("animFadeOutMsInput"),
+      animFadeOnceCheck: document.getElementById("animFadeOnceCheck"),
+      animGroupOnOff: document.getElementById("animGroupOnOff"),
+      animOnOffColorOnInput: document.getElementById("animOnOffColorOnInput"),
+      animOnOffUseColorOffCheck: document.getElementById("animOnOffUseColorOffCheck"),
+      animOnOffColorOffInput: document.getElementById("animOnOffColorOffInput"),
+      animOnOffOnMsInput: document.getElementById("animOnOffOnMsInput"),
+      animOnOffOffMsInput: document.getElementById("animOnOffOffMsInput"),
+      animOnOffEdgeMsInput: document.getElementById("animOnOffEdgeMsInput"),
+      animOnOffRepeatInput: document.getElementById("animOnOffRepeatInput"),
+      animGroupColorShift: document.getElementById("animGroupColorShift"),
+      animShiftSubmodeSelect: document.getElementById("animShiftSubmodeSelect"),
+      animShiftColor1Input: document.getElementById("animShiftColor1Input"),
+      animShiftColor2Input: document.getElementById("animShiftColor2Input"),
+      animShiftUseColor3Check: document.getElementById("animShiftUseColor3Check"),
+      animShiftColor3Input: document.getElementById("animShiftColor3Input"),
+      animShiftPeriodInput: document.getElementById("animShiftPeriodInput"),
+      animShiftAxisSelect: document.getElementById("animShiftAxisSelect"),
+      animShiftCyclesInput: document.getElementById("animShiftCyclesInput"),
+      animShiftAlphaInput: document.getElementById("animShiftAlphaInput"),
+      animShiftRepeatInput: document.getElementById("animShiftRepeatInput"),
+      animShiftReverseCheck: document.getElementById("animShiftReverseCheck"),
+      animGroupTouch: document.getElementById("animGroupTouch"),
+      animTouchSubmodeSelect: document.getElementById("animTouchSubmodeSelect"),
+      animTouchColorInput: document.getElementById("animTouchColorInput"),
+      animTouchUseColorBCheck: document.getElementById("animTouchUseColorBCheck"),
+      animTouchColorBInput: document.getElementById("animTouchColorBInput"),
+      animTouchAttackMsInput: document.getElementById("animTouchAttackMsInput"),
+      animTouchHoldMsInput: document.getElementById("animTouchHoldMsInput"),
+      animTouchFadeOutMsInput: document.getElementById("animTouchFadeOutMsInput"),
+      animTouchSpeedInput: document.getElementById("animTouchSpeedInput"),
+      animTouchWidthInput: document.getElementById("animTouchWidthInput"),
+      animTouchCurveSelect: document.getElementById("animTouchCurveSelect"),
+      animGroupVolume: document.getElementById("animGroupVolume"),
+      animVolSubmodeSelect: document.getElementById("animVolSubmodeSelect"),
+      animVolDisplayModeSelect: document.getElementById("animVolDisplayModeSelect"),
+      animVolColorLowInput: document.getElementById("animVolColorLowInput"),
+      animVolColorMidInput: document.getElementById("animVolColorMidInput"),
+      animVolColorHighInput: document.getElementById("animVolColorHighInput"),
+      animVolMuteColorInput: document.getElementById("animVolMuteColorInput"),
+      animVolFadeInMsInput: document.getElementById("animVolFadeInMsInput"),
+      animVolHoldMsInput: document.getElementById("animVolHoldMsInput"),
+      animVolFadeOutMsInput: document.getElementById("animVolFadeOutMsInput"),
+      btnSaveAnimationTrack: document.getElementById("btnSaveAnimationTrack"),
+      btnResetAnimationForm: document.getElementById("btnResetAnimationForm"),
+      animActionNotice: document.getElementById("animActionNotice"),
+      animTracksBody: document.getElementById("animTracksBody"),
     });
 
     const selected = new Set([0]);
@@ -839,10 +1081,596 @@
     let mappedLedSet = new Set();
     let draftPixels = new Array(119).fill(null).map(() => [0, 0, 0, 0]);
     let debounceTimer = null;
+    let editingTrackId = null;
+    let animSnapshot = null;
+    let syncStaticOverlayInFlight = false;
 
     function syncSelectionCount() {
       if (els.selectionCount) els.selectionCount.textContent = `${selected.size} LED(s)`;
+      if (els.btnAnimUseSelection) {
+        els.btnAnimUseSelection.textContent = `SELECCION ACTUAL (${selected.size})`;
+      }
       highlightSelectionSet(els.kbdGrid, selected);
+    }
+
+    function ledDisplayLabel(idx) {
+      const leds = ctrl.shared.layout && Array.isArray(ctrl.shared.layout.leds)
+        ? ctrl.shared.layout.leds
+        : [];
+      const found = leds.find((item) => Number(item.led) === Number(idx));
+      return found && found.label ? `${found.label}(#${idx})` : `LED#${idx}`;
+    }
+
+    function updateAnimOrderPreview() {
+      if (!els.animLedOrderPreview) return;
+      const ordered = parseOrderedLedIndices(els.animLedOrderText ? els.animLedOrderText.value : "");
+      if (!ordered.length) {
+        els.animLedOrderPreview.textContent = "Orden capturado: vacio (usara seleccion del lienzo al guardar).";
+        return;
+      }
+      const preview = ordered.slice(0, 14).map(ledDisplayLabel).join(" -> ");
+      const tail = ordered.length > 14 ? ` -> ... (+${ordered.length - 14})` : "";
+      els.animLedOrderPreview.textContent = `Orden capturado (${ordered.length} LEDs): ${preview}${tail}`;
+    }
+
+    function syncAnimScopeIds(preferredId) {
+      if (!els.animScopeSelect || !els.animScopeIdSelect) return;
+      const scope = els.animScopeSelect.value || "compositor_layer";
+      const prev = preferredId !== undefined && preferredId !== null
+        ? String(preferredId)
+        : String(els.animScopeIdSelect.value || "");
+      let options = [];
+      if (scope === "compositor_layer") {
+        options = [
+          { value: "base", label: "base (L0)" },
+          { value: "app_profile", label: "app_profile" },
+          { value: "alert", label: "alert" },
+          { value: "whatsapp", label: "whatsapp" },
+          { value: "osd", label: "osd" },
+        ];
+        const compLayers = layersSnapshot && Array.isArray(layersSnapshot.compositor_layers)
+          ? layersSnapshot.compositor_layers
+          : [];
+        for (const layer of compLayers) {
+          if (layer && layer.name && !options.some((o) => o.value === layer.name)) {
+            options.push({ value: layer.name, label: `${layer.name} (custom)` });
+          }
+        }
+      } else if (scope === "hardware_layer") {
+        for (let i = 1; i <= 7; i += 1) {
+          options.push({ value: String(i), label: i === 1 ? "L1 (Fn)" : `L${i}` });
+        }
+      } else if (scope === "alert_rule") {
+        options = [{ value: "alert", label: "alert (reglas)" }];
+      } else if (scope === "whatsapp_rule") {
+        options = [{ value: "whatsapp", label: "whatsapp" }];
+      } else if (scope === "window_rule") {
+        options = [{ value: "app_profile", label: "app_profile (ventanas)" }];
+      }
+      if (prev && !options.some((o) => o.value === prev)) {
+        options.push({ value: prev, label: prev });
+      }
+      els.animScopeIdSelect.innerHTML = "";
+      for (const opt of options) {
+        const el = document.createElement("option");
+        el.value = opt.value;
+        el.textContent = opt.label;
+        els.animScopeIdSelect.appendChild(el);
+      }
+      if (prev && options.some((o) => o.value === prev)) {
+        els.animScopeIdSelect.value = prev;
+      } else if (options.length) {
+        els.animScopeIdSelect.value = options[0].value;
+      }
+    }
+
+    function syncAnimTargetVisibility() {
+      const mode = els.animTargetModeSelect ? els.animTargetModeSelect.value : "region";
+      const showRegion = mode === "region" || mode === "custom_order";
+      const showOrder = mode === "single_key" || mode === "multi_key" || mode === "custom_order";
+      if (els.animRegionWrap) els.animRegionWrap.classList.toggle("is-hidden", !showRegion);
+      if (els.animLedOrderWrap) els.animLedOrderWrap.classList.toggle("is-hidden", !showOrder);
+    }
+
+    function syncAnimEffectVisibility() {
+      const eff = els.animEffectSelect ? els.animEffectSelect.value : "fade_in_out";
+      if (els.animGroupFade) els.animGroupFade.classList.toggle("is-hidden", eff !== "fade_in_out");
+      if (els.animGroupOnOff) els.animGroupOnOff.classList.toggle("is-hidden", eff !== "on_off");
+      if (els.animGroupColorShift) els.animGroupColorShift.classList.toggle("is-hidden", eff !== "color_shift");
+      if (els.animGroupTouch) els.animGroupTouch.classList.toggle("is-hidden", eff !== "touch_reactive");
+      if (els.animGroupVolume) els.animGroupVolume.classList.toggle("is-hidden", eff !== "volume_meter");
+    }
+
+    function clampInt(val, min, max, fallback) {
+      const n = Number(val);
+      if (!Number.isFinite(n)) return fallback;
+      return Math.max(min, Math.min(max, Math.round(n)));
+    }
+
+    function resetAnimForm() {
+      editingTrackId = null;
+      if (els.animTrackIdInput) {
+        els.animTrackIdInput.value = "";
+        els.animTrackIdInput.disabled = false;
+      }
+      if (els.animTrackNameInput) els.animTrackNameInput.value = "Pista RAM";
+      if (els.animScopeSelect) els.animScopeSelect.value = "compositor_layer";
+      syncAnimScopeIds("base");
+      if (els.animTargetModeSelect) els.animTargetModeSelect.value = "region";
+      if (els.animRegionSelect) els.animRegionSelect.value = "underglow";
+      if (els.animEffectSelect) els.animEffectSelect.value = "fade_in_out";
+      if (els.animBlendSelect) els.animBlendSelect.value = "alpha";
+      if (els.animPriorityInput) els.animPriorityInput.value = "200";
+      if (els.animEnabledCheck) els.animEnabledCheck.checked = true;
+      if (els.animLedOrderText) els.animLedOrderText.value = "";
+      if (els.animFadeColorInput) els.animFadeColorInput.value = "#00dcff";
+      if (els.animFadeUseColorBCheck) els.animFadeUseColorBCheck.checked = false;
+      if (els.animFadeColorBInput) els.animFadeColorBInput.value = "#ff3cb4";
+      if (els.animFadePeriodInput) els.animFadePeriodInput.value = "2200";
+      if (els.animFadeMinAlphaInput) els.animFadeMinAlphaInput.value = "24";
+      if (els.animFadeCurveSelect) els.animFadeCurveSelect.value = "sine";
+      if (els.animFadeRepeatInput) els.animFadeRepeatInput.value = "0";
+      if (els.animFadeInMsInput) els.animFadeInMsInput.value = "";
+      if (els.animFadeHoldMsInput) els.animFadeHoldMsInput.value = "";
+      if (els.animFadeOutMsInput) els.animFadeOutMsInput.value = "";
+      if (els.animFadeOnceCheck) els.animFadeOnceCheck.checked = false;
+      if (els.animOnOffColorOnInput) els.animOnOffColorOnInput.value = "#ff3b30";
+      if (els.animOnOffUseColorOffCheck) els.animOnOffUseColorOffCheck.checked = false;
+      if (els.animOnOffColorOffInput) els.animOnOffColorOffInput.value = "#101828";
+      if (els.animOnOffOnMsInput) els.animOnOffOnMsInput.value = "400";
+      if (els.animOnOffOffMsInput) els.animOnOffOffMsInput.value = "400";
+      if (els.animOnOffEdgeMsInput) els.animOnOffEdgeMsInput.value = "40";
+      if (els.animOnOffRepeatInput) els.animOnOffRepeatInput.value = "0";
+      if (els.animShiftSubmodeSelect) els.animShiftSubmodeSelect.value = "sync_palette";
+      if (els.animShiftColor1Input) els.animShiftColor1Input.value = "#00dcff";
+      if (els.animShiftColor2Input) els.animShiftColor2Input.value = "#ff3cb4";
+      if (els.animShiftUseColor3Check) els.animShiftUseColor3Check.checked = false;
+      if (els.animShiftColor3Input) els.animShiftColor3Input.value = "#ffd000";
+      if (els.animShiftPeriodInput) els.animShiftPeriodInput.value = "3200";
+      if (els.animShiftAxisSelect) els.animShiftAxisSelect.value = "x";
+      if (els.animShiftCyclesInput) els.animShiftCyclesInput.value = "1.5";
+      if (els.animShiftAlphaInput) els.animShiftAlphaInput.value = "255";
+      if (els.animShiftRepeatInput) els.animShiftRepeatInput.value = "0";
+      if (els.animShiftReverseCheck) els.animShiftReverseCheck.checked = false;
+      if (els.animTouchSubmodeSelect) els.animTouchSubmodeSelect.value = "ripple";
+      if (els.animTouchColorInput) els.animTouchColorInput.value = "#00f0ff";
+      if (els.animTouchUseColorBCheck) els.animTouchUseColorBCheck.checked = false;
+      if (els.animTouchColorBInput) els.animTouchColorBInput.value = "#ff50b4";
+      if (els.animTouchAttackMsInput) els.animTouchAttackMsInput.value = "20";
+      if (els.animTouchHoldMsInput) els.animTouchHoldMsInput.value = "60";
+      if (els.animTouchFadeOutMsInput) els.animTouchFadeOutMsInput.value = "520";
+      if (els.animTouchSpeedInput) els.animTouchSpeedInput.value = "150";
+      if (els.animTouchWidthInput) els.animTouchWidthInput.value = "36";
+      if (els.animTouchCurveSelect) els.animTouchCurveSelect.value = "ease_in_out";
+      if (els.animVolSubmodeSelect) els.animVolSubmodeSelect.value = "bar_and_color_shift";
+      if (els.animVolDisplayModeSelect) els.animVolDisplayModeSelect.value = "osd";
+      if (els.animVolColorLowInput) els.animVolColorLowInput.value = "#00dc8c";
+      if (els.animVolColorMidInput) els.animVolColorMidInput.value = "#ffc800";
+      if (els.animVolColorHighInput) els.animVolColorHighInput.value = "#ff2d2d";
+      if (els.animVolMuteColorInput) els.animVolMuteColorInput.value = "#ff2828";
+      if (els.animVolFadeInMsInput) els.animVolFadeInMsInput.value = "140";
+      if (els.animVolHoldMsInput) els.animVolHoldMsInput.value = "1800";
+      if (els.animVolFadeOutMsInput) els.animVolFadeOutMsInput.value = "900";
+      if (els.btnSaveAnimationTrack) els.btnSaveAnimationTrack.textContent = "GUARDAR / ACTIVAR PISTA EN RAM";
+      syncAnimTargetVisibility();
+      syncAnimEffectVisibility();
+      updateAnimOrderPreview();
+    }
+
+    function loadAnimTrackIntoForm(track) {
+      if (!track) return;
+      editingTrackId = String(track.id || "");
+      if (els.animTrackIdInput) {
+        els.animTrackIdInput.value = editingTrackId;
+        els.animTrackIdInput.disabled = true;
+      }
+      if (els.animTrackNameInput) els.animTrackNameInput.value = track.name || editingTrackId;
+      if (els.animScopeSelect) els.animScopeSelect.value = track.scope || "compositor_layer";
+      syncAnimScopeIds(track.scope_id || "base");
+      if (els.animTargetModeSelect) els.animTargetModeSelect.value = track.target_mode || "region";
+      if (els.animRegionSelect && track.region) els.animRegionSelect.value = track.region;
+      if (els.animEffectSelect) els.animEffectSelect.value = track.effect || "fade_in_out";
+      if (els.animBlendSelect) els.animBlendSelect.value = track.blend_mode || "alpha";
+      if (els.animPriorityInput) els.animPriorityInput.value = String(track.priority ?? 200);
+      if (els.animEnabledCheck) els.animEnabledCheck.checked = track.enabled !== false;
+      if (els.animLedOrderText) {
+        els.animLedOrderText.value = Array.isArray(track.leds) ? track.leds.join(", ") : "";
+      }
+
+      const p = track.params || {};
+      const eff = track.effect || "fade_in_out";
+      if (eff === "fade_in_out") {
+        if (els.animFadeColorInput && Array.isArray(p.color)) {
+          els.animFadeColorInput.value = rgbToHex(p.color[0], p.color[1], p.color[2]);
+        }
+        const hasB = Array.isArray(p.color_b);
+        if (els.animFadeUseColorBCheck) els.animFadeUseColorBCheck.checked = hasB;
+        if (els.animFadeColorBInput && hasB) {
+          els.animFadeColorBInput.value = rgbToHex(p.color_b[0], p.color_b[1], p.color_b[2]);
+        }
+        if (els.animFadePeriodInput) els.animFadePeriodInput.value = String(Math.round(Number(p.period_ms ?? 2200)));
+        if (els.animFadeMinAlphaInput) els.animFadeMinAlphaInput.value = String(clampInt(p.min_alpha ?? 0, 0, 255, 0));
+        if (els.animFadeCurveSelect) els.animFadeCurveSelect.value = p.curve || "sine";
+        if (els.animFadeRepeatInput) els.animFadeRepeatInput.value = String(clampInt(p.repeat_count ?? 0, 0, 1000, 0));
+        if (els.animFadeInMsInput) els.animFadeInMsInput.value = p.fade_in_ms != null ? String(Math.round(p.fade_in_ms)) : "";
+        if (els.animFadeHoldMsInput) els.animFadeHoldMsInput.value = p.hold_ms != null ? String(Math.round(p.hold_ms)) : "";
+        if (els.animFadeOutMsInput) els.animFadeOutMsInput.value = p.fade_out_ms != null ? String(Math.round(p.fade_out_ms)) : "";
+        if (els.animFadeOnceCheck) els.animFadeOnceCheck.checked = Boolean(p.once);
+      } else if (eff === "on_off") {
+        if (els.animOnOffColorOnInput && Array.isArray(p.color_on)) {
+          els.animOnOffColorOnInput.value = rgbToHex(p.color_on[0], p.color_on[1], p.color_on[2]);
+        }
+        const hasOff = Array.isArray(p.color_off) && Number(p.color_off[3] ?? 0) > 0;
+        if (els.animOnOffUseColorOffCheck) els.animOnOffUseColorOffCheck.checked = hasOff;
+        if (els.animOnOffColorOffInput && Array.isArray(p.color_off)) {
+          els.animOnOffColorOffInput.value = rgbToHex(p.color_off[0], p.color_off[1], p.color_off[2]);
+        }
+        if (els.animOnOffOnMsInput) els.animOnOffOnMsInput.value = String(Math.round(Number(p.on_ms ?? 400)));
+        if (els.animOnOffOffMsInput) els.animOnOffOffMsInput.value = String(Math.round(Number(p.off_ms ?? 400)));
+        if (els.animOnOffEdgeMsInput) els.animOnOffEdgeMsInput.value = String(Math.round(Number(p.edge_ms ?? 40)));
+        if (els.animOnOffRepeatInput) els.animOnOffRepeatInput.value = String(clampInt(p.repeat_count ?? 0, 0, 1000, 0));
+      } else if (eff === "color_shift") {
+        if (els.animShiftSubmodeSelect) els.animShiftSubmodeSelect.value = p.submode || (p.spectrum ? "spectrum" : "sync_palette");
+        const cols = Array.isArray(p.colors) ? p.colors : [];
+        if (els.animShiftColor1Input && cols[0]) els.animShiftColor1Input.value = rgbToHex(cols[0][0], cols[0][1], cols[0][2]);
+        if (els.animShiftColor2Input && cols[1]) els.animShiftColor2Input.value = rgbToHex(cols[1][0], cols[1][1], cols[1][2]);
+        if (els.animShiftUseColor3Check) els.animShiftUseColor3Check.checked = cols.length >= 3;
+        if (els.animShiftColor3Input && cols[2]) els.animShiftColor3Input.value = rgbToHex(cols[2][0], cols[2][1], cols[2][2]);
+        if (els.animShiftPeriodInput) els.animShiftPeriodInput.value = String(Math.round(Number(p.period_ms ?? 3200)));
+        if (els.animShiftAxisSelect) els.animShiftAxisSelect.value = p.axis || "x";
+        if (els.animShiftCyclesInput) els.animShiftCyclesInput.value = String(p.wave_cycles ?? 1.5);
+        if (els.animShiftAlphaInput) els.animShiftAlphaInput.value = String(clampInt(p.alpha ?? 255, 0, 255, 255));
+        if (els.animShiftRepeatInput) els.animShiftRepeatInput.value = String(clampInt(p.repeat_count ?? 0, 0, 1000, 0));
+        if (els.animShiftReverseCheck) els.animShiftReverseCheck.checked = Boolean(p.reverse);
+      } else if (eff === "touch_reactive") {
+        if (els.animTouchSubmodeSelect) els.animTouchSubmodeSelect.value = p.submode || "ripple";
+        if (els.animTouchColorInput && Array.isArray(p.color)) {
+          els.animTouchColorInput.value = rgbToHex(p.color[0], p.color[1], p.color[2]);
+        }
+        const hasTB = Array.isArray(p.color_b);
+        if (els.animTouchUseColorBCheck) els.animTouchUseColorBCheck.checked = hasTB;
+        if (els.animTouchColorBInput && hasTB) {
+          els.animTouchColorBInput.value = rgbToHex(p.color_b[0], p.color_b[1], p.color_b[2]);
+        }
+        if (els.animTouchAttackMsInput) els.animTouchAttackMsInput.value = String(Math.round(Number(p.attack_ms ?? 20)));
+        if (els.animTouchHoldMsInput) els.animTouchHoldMsInput.value = String(Math.round(Number(p.hold_ms ?? 60)));
+        if (els.animTouchFadeOutMsInput) els.animTouchFadeOutMsInput.value = String(Math.round(Number(p.fade_out_ms ?? 520)));
+        if (els.animTouchSpeedInput) els.animTouchSpeedInput.value = String(Math.round(Number(p.ripple_speed_px_s ?? 150)));
+        if (els.animTouchWidthInput) els.animTouchWidthInput.value = String(Math.round(Number(p.ripple_width_px ?? 36)));
+        if (els.animTouchCurveSelect) els.animTouchCurveSelect.value = p.curve || "ease_in_out";
+      } else if (eff === "volume_meter") {
+        if (els.animVolSubmodeSelect) els.animVolSubmodeSelect.value = p.submode || "bar_and_color_shift";
+        if (els.animVolDisplayModeSelect) els.animVolDisplayModeSelect.value = p.display_mode || "osd";
+        const vcols = Array.isArray(p.colors) ? p.colors : [];
+        if (els.animVolColorLowInput && vcols[0]) els.animVolColorLowInput.value = rgbToHex(vcols[0][0], vcols[0][1], vcols[0][2]);
+        if (els.animVolColorMidInput && vcols[1]) els.animVolColorMidInput.value = rgbToHex(vcols[1][0], vcols[1][1], vcols[1][2]);
+        if (els.animVolColorHighInput && vcols[2]) els.animVolColorHighInput.value = rgbToHex(vcols[2][0], vcols[2][1], vcols[2][2]);
+        if (els.animVolMuteColorInput && Array.isArray(p.mute_color)) {
+          els.animVolMuteColorInput.value = rgbToHex(p.mute_color[0], p.mute_color[1], p.mute_color[2]);
+        }
+        if (els.animVolFadeInMsInput) els.animVolFadeInMsInput.value = String(Math.round(Number(p.fade_in_ms ?? 140)));
+        if (els.animVolHoldMsInput) els.animVolHoldMsInput.value = String(Math.round(Number(p.hold_ms ?? 1800)));
+        if (els.animVolFadeOutMsInput) els.animVolFadeOutMsInput.value = String(Math.round(Number(p.fade_out_ms ?? 900)));
+      }
+
+      if (els.btnSaveAnimationTrack) els.btnSaveAnimationTrack.textContent = `ACTUALIZAR PISTA '${editingTrackId}'`;
+      syncAnimTargetVisibility();
+      syncAnimEffectVisibility();
+      updateAnimOrderPreview();
+      if (els.animActionNotice) els.animActionNotice.textContent = `[EDITANDO] Pista '${editingTrackId}' cargada en formulario.`;
+    }
+
+    function readAnimTrackFromForm() {
+      const name = (els.animTrackNameInput ? els.animTrackNameInput.value.trim() : "") || "Pista RAM";
+      const customId = els.animTrackIdInput ? els.animTrackIdInput.value.trim() : "";
+      const id = editingTrackId || customId || "";
+      const scope = els.animScopeSelect ? els.animScopeSelect.value : "compositor_layer";
+      const scopeId = els.animScopeIdSelect ? els.animScopeIdSelect.value : "base";
+      const targetMode = els.animTargetModeSelect ? els.animTargetModeSelect.value : "region";
+      const regionVal = els.animRegionSelect ? els.animRegionSelect.value : "underglow";
+      const effect = els.animEffectSelect ? els.animEffectSelect.value : "fade_in_out";
+      const blendMode = els.animBlendSelect ? els.animBlendSelect.value : "alpha";
+      const priority = clampInt(els.animPriorityInput ? els.animPriorityInput.value : 200, -1000, 10000, 200);
+      const enabled = els.animEnabledCheck ? els.animEnabledCheck.checked : true;
+
+      let leds = parseOrderedLedIndices(els.animLedOrderText ? els.animLedOrderText.value : "");
+      let region = "";
+      if (targetMode === "single_key") {
+        if (!leds.length) leds = [ctrl.shared.selectedLed ?? anchorLed ?? 0];
+        leds = [leds[0]];
+      } else if (targetMode === "multi_key" || targetMode === "custom_order") {
+        if (!leds.length) leds = Array.from(selected);
+        if (!leds.length && ANIM_LED_REGIONS[regionVal]) leds = ANIM_LED_REGIONS[regionVal].slice();
+        if (targetMode === "custom_order" && !leds.length) region = regionVal;
+      } else if (targetMode === "all_keys") {
+        leds = [];
+        region = "keys";
+      } else if (targetMode === "chassis_all") {
+        leds = [];
+        region = "underglow";
+      } else {
+        leds = [];
+        region = regionVal || "underglow";
+      }
+
+      let params = {};
+      if (effect === "fade_in_out") {
+        params = {
+          color: hexToRgba(els.animFadeColorInput ? els.animFadeColorInput.value : "#00dcff", 255),
+          period_ms: clampInt(els.animFadePeriodInput ? els.animFadePeriodInput.value : 2200, 10, 60000, 2200),
+          min_alpha: clampInt(els.animFadeMinAlphaInput ? els.animFadeMinAlphaInput.value : 24, 0, 255, 24),
+          curve: els.animFadeCurveSelect ? els.animFadeCurveSelect.value : "sine",
+          repeat_count: clampInt(els.animFadeRepeatInput ? els.animFadeRepeatInput.value : 0, 0, 1000, 0),
+          once: Boolean(els.animFadeOnceCheck && els.animFadeOnceCheck.checked),
+        };
+        if (els.animFadeUseColorBCheck && els.animFadeUseColorBCheck.checked && els.animFadeColorBInput) {
+          params.color_b = hexToRgba(els.animFadeColorBInput.value, 255);
+        }
+        if (els.animFadeInMsInput && els.animFadeInMsInput.value.trim() !== "") {
+          params.fade_in_ms = clampInt(els.animFadeInMsInput.value, 0, 60000, 0);
+        }
+        if (els.animFadeHoldMsInput && els.animFadeHoldMsInput.value.trim() !== "") {
+          params.hold_ms = clampInt(els.animFadeHoldMsInput.value, 0, 60000, 0);
+        }
+        if (els.animFadeOutMsInput && els.animFadeOutMsInput.value.trim() !== "") {
+          params.fade_out_ms = clampInt(els.animFadeOutMsInput.value, 0, 60000, 0);
+        }
+      } else if (effect === "on_off") {
+        params = {
+          color_on: hexToRgba(els.animOnOffColorOnInput ? els.animOnOffColorOnInput.value : "#ff3b30", 255),
+          color_off: els.animOnOffUseColorOffCheck && els.animOnOffUseColorOffCheck.checked && els.animOnOffColorOffInput
+            ? hexToRgba(els.animOnOffColorOffInput.value, 255)
+            : [0, 0, 0, 0],
+          on_ms: clampInt(els.animOnOffOnMsInput ? els.animOnOffOnMsInput.value : 400, 10, 60000, 400),
+          off_ms: clampInt(els.animOnOffOffMsInput ? els.animOnOffOffMsInput.value : 400, 10, 60000, 400),
+          edge_ms: clampInt(els.animOnOffEdgeMsInput ? els.animOnOffEdgeMsInput.value : 40, 0, 10000, 40),
+          repeat_count: clampInt(els.animOnOffRepeatInput ? els.animOnOffRepeatInput.value : 0, 0, 1000, 0),
+        };
+      } else if (effect === "color_shift") {
+        const submode = els.animShiftSubmodeSelect ? els.animShiftSubmodeSelect.value : "sync_palette";
+        const cols = [
+          hexToRgba(els.animShiftColor1Input ? els.animShiftColor1Input.value : "#00dcff", 255),
+          hexToRgba(els.animShiftColor2Input ? els.animShiftColor2Input.value : "#ff3cb4", 255),
+        ];
+        if (els.animShiftUseColor3Check && els.animShiftUseColor3Check.checked && els.animShiftColor3Input) {
+          cols.push(hexToRgba(els.animShiftColor3Input.value, 255));
+        }
+        const cycRaw = Number(els.animShiftCyclesInput ? els.animShiftCyclesInput.value : 1.5);
+        params = {
+          submode,
+          colors: cols,
+          period_ms: clampInt(els.animShiftPeriodInput ? els.animShiftPeriodInput.value : 3200, 20, 60000, 3200),
+          axis: els.animShiftAxisSelect ? els.animShiftAxisSelect.value : "x",
+          wave_cycles: Number.isFinite(cycRaw) && cycRaw > 0 ? cycRaw : 1.5,
+          alpha: clampInt(els.animShiftAlphaInput ? els.animShiftAlphaInput.value : 255, 0, 255, 255),
+          repeat_count: clampInt(els.animShiftRepeatInput ? els.animShiftRepeatInput.value : 0, 0, 1000, 0),
+          reverse: Boolean(els.animShiftReverseCheck && els.animShiftReverseCheck.checked),
+          spectrum: submode === "spectrum",
+        };
+      } else if (effect === "touch_reactive") {
+        params = {
+          submode: els.animTouchSubmodeSelect ? els.animTouchSubmodeSelect.value : "ripple",
+          color: hexToRgba(els.animTouchColorInput ? els.animTouchColorInput.value : "#00f0ff", 255),
+          attack_ms: clampInt(els.animTouchAttackMsInput ? els.animTouchAttackMsInput.value : 20, 0, 10000, 20),
+          hold_ms: clampInt(els.animTouchHoldMsInput ? els.animTouchHoldMsInput.value : 60, 0, 10000, 60),
+          fade_out_ms: clampInt(els.animTouchFadeOutMsInput ? els.animTouchFadeOutMsInput.value : 520, 10, 30000, 520),
+          ripple_speed_px_s: clampInt(els.animTouchSpeedInput ? els.animTouchSpeedInput.value : 150, 1, 2000, 150),
+          ripple_width_px: clampInt(els.animTouchWidthInput ? els.animTouchWidthInput.value : 36, 1, 500, 36),
+          curve: els.animTouchCurveSelect ? els.animTouchCurveSelect.value : "ease_in_out",
+        };
+        if (els.animTouchUseColorBCheck && els.animTouchUseColorBCheck.checked && els.animTouchColorBInput) {
+          params.color_b = hexToRgba(els.animTouchColorBInput.value, 255);
+        }
+      } else if (effect === "volume_meter") {
+        params = {
+          submode: els.animVolSubmodeSelect ? els.animVolSubmodeSelect.value : "bar_and_color_shift",
+          display_mode: els.animVolDisplayModeSelect ? els.animVolDisplayModeSelect.value : "osd",
+          colors: [
+            hexToRgba(els.animVolColorLowInput ? els.animVolColorLowInput.value : "#00dc8c", 255),
+            hexToRgba(els.animVolColorMidInput ? els.animVolColorMidInput.value : "#ffc800", 255),
+            hexToRgba(els.animVolColorHighInput ? els.animVolColorHighInput.value : "#ff2d2d", 255),
+          ],
+          mute_color: hexToRgba(els.animVolMuteColorInput ? els.animVolMuteColorInput.value : "#ff2828", 255),
+          fade_in_ms: clampInt(els.animVolFadeInMsInput ? els.animVolFadeInMsInput.value : 140, 0, 10000, 140),
+          hold_ms: clampInt(els.animVolHoldMsInput ? els.animVolHoldMsInput.value : 1800, 0, 60000, 1800),
+          fade_out_ms: clampInt(els.animVolFadeOutMsInput ? els.animVolFadeOutMsInput.value : 900, 0, 30000, 900),
+        };
+      }
+
+      return {
+        id,
+        name,
+        scope,
+        scope_id: scopeId,
+        target_mode: targetMode,
+        leds,
+        region,
+        effect,
+        params,
+        blend_mode: blendMode,
+        priority,
+        enabled,
+      };
+    }
+
+    function updateAnimHeaderStats(engine, audio, touchOn) {
+      if (els.animVolumeVal && audio) {
+        const pct = Math.round(Number(audio.level || 0) * 100);
+        const flags = [];
+        if (audio.muted) flags.push("MUTE");
+        if (audio.simulated) flags.push("SIM");
+        else if (!audio.available) flags.push("SIN AUDIO");
+        els.animVolumeVal.textContent = `VOLUMEN: ${pct}%${flags.length ? ` [${flags.join("/")}]` : ""}`;
+      }
+      if (els.animEngineStat && engine) {
+        const fps = Number(engine.fps || 0).toFixed(1);
+        const tx = Number(engine.tx_packets !== undefined ? engine.tx_packets : engine.last_tx_packets || 0);
+        els.animEngineStat.textContent = `FPS: ${fps} · TX: ${tx}`;
+      }
+      if (els.animEngineBadge) {
+        const activeTracks = Number(engine && engine.active_track_count ? engine.active_track_count : 0);
+        const isActive = Boolean((engine && (engine.has_work || activeTracks > 0)) || touchOn);
+        els.animEngineBadge.textContent = isActive
+          ? `[MOTOR ACTIVO · ${activeTracks} PISTA(S)]`
+          : "[EN REPOSO]";
+        els.animEngineBadge.className = "badge-status " + (isActive ? "is-solid" : "is-muted");
+      }
+    }
+
+    function renderAnimTracksTable(tracks) {
+      if (!els.animTracksBody) return;
+      els.animTracksBody.innerHTML = "";
+      const list = Array.isArray(tracks) ? tracks : [];
+      if (!list.length) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 6;
+        td.className = "muted";
+        td.textContent = "Sin pistas registradas en RAM.";
+        tr.appendChild(td);
+        els.animTracksBody.appendChild(tr);
+        return;
+      }
+
+      for (const track of list) {
+        const tr = document.createElement("tr");
+
+        const tdName = document.createElement("td");
+        const strong = document.createElement("strong");
+        strong.textContent = track.name || track.id;
+        const idMeta = document.createElement("div");
+        idMeta.className = "mono muted";
+        idMeta.textContent = `${track.id}${track.ephemeral ? " [EFIMERA]" : ""}`;
+        tdName.append(strong, idMeta);
+
+        const tdScope = document.createElement("td");
+        tdScope.className = "mono";
+        tdScope.textContent = `${track.scope}:${track.scope_id} · ${track.blend_mode} · P${track.priority}`;
+
+        const tdEffect = document.createElement("td");
+        tdEffect.className = "mono";
+        const p = track.params || {};
+        const sub = p.submode ? ` (${p.submode})` : "";
+        tdEffect.textContent = `${track.effect}${sub}`;
+
+        const tdTarget = document.createElement("td");
+        tdTarget.className = "mono";
+        const ledList = Array.isArray(track.leds) ? track.leds : [];
+        if (ledList.length) {
+          const preview = ledList.slice(0, 6).join(",");
+          tdTarget.textContent = `${track.target_mode} [${ledList.length}]: ${preview}${ledList.length > 6 ? "..." : ""}`;
+        } else {
+          tdTarget.textContent = `${track.target_mode}${track.region ? ` (${track.region})` : ""}`;
+        }
+
+        const tdState = document.createElement("td");
+        const badge = document.createElement("span");
+        badge.className = "badge-status " + (track.enabled ? "is-solid" : "is-muted");
+        badge.textContent = track.enabled ? "[ACTIVA]" : "[PAUSA]";
+        tdState.appendChild(badge);
+
+        const tdAct = document.createElement("td");
+        if (track.ephemeral) {
+          const span = document.createElement("span");
+          span.className = "badge-status is-muted";
+          span.textContent = "[REG. EFIMERA]";
+          tdAct.appendChild(span);
+        } else {
+          const row = document.createElement("div");
+          row.className = "anim-actions-inline";
+
+          const btnTog = document.createElement("button");
+          btnTog.type = "button";
+          btnTog.className = "btn btn-sm " + (track.enabled ? "btn-primary" : "");
+          btnTog.textContent = track.enabled ? "[ON]" : "[OFF]";
+          btnTog.addEventListener("click", () => runAnimationAction({ action: "toggle_track", id: track.id, enabled: !track.enabled }, "animTog"));
+
+          const btnEdit = document.createElement("button");
+          btnEdit.type = "button";
+          btnEdit.className = "btn btn-sm";
+          btnEdit.textContent = "EDITAR";
+          btnEdit.addEventListener("click", () => loadAnimTrackIntoForm(track));
+
+          const btnDel = document.createElement("button");
+          btnDel.type = "button";
+          btnDel.className = "btn btn-sm";
+          btnDel.textContent = "ELIMINAR";
+          btnDel.addEventListener("click", async () => {
+            if (editingTrackId === track.id) resetAnimForm();
+            await runAnimationAction({ action: "delete_track", id: track.id }, "animDel");
+          });
+
+          row.append(btnTog, btnEdit, btnDel);
+          tdAct.appendChild(row);
+        }
+
+        tr.append(tdName, tdScope, tdEffect, tdTarget, tdState, tdAct);
+        els.animTracksBody.appendChild(tr);
+      }
+    }
+
+    async function syncStaticOverlayAfterStop() {
+      if (syncStaticOverlayInFlight || activeLayer !== 0) return;
+      syncStaticOverlayInFlight = true;
+      try {
+        const ov = await apiFetch("/api/overlay?layer=0", null, "animStopOverlay");
+        if (ov && Array.isArray(ov.pixels) && activeLayer === 0) {
+          draftPixels = ov.pixels.map((p) => p.slice());
+          ctrl.shared.pixels = draftPixels;
+          updateKeyboardPixels(els.kbdGrid, draftPixels);
+          ctrl.updateInspector(ctrl.shared.selectedLed);
+        }
+      } catch (_err) {
+        // ignore abort/disconnect
+      } finally {
+        syncStaticOverlayInFlight = false;
+      }
+    }
+
+    function renderAnimationsSnapshot(snap) {
+      if (!snap) return;
+      animSnapshot = snap;
+      if (els.animTouchReactiveCheck && document.activeElement !== els.animTouchReactiveCheck) {
+        els.animTouchReactiveCheck.checked = Boolean(snap.touch_reactive_enabled);
+      }
+      updateAnimHeaderStats(snap.engine, snap.audio, snap.touch_reactive_enabled);
+      renderAnimTracksTable(snap.tracks);
+    }
+
+    async function fetchAnimations() {
+      try {
+        const data = await apiFetch("/api/animations", null, "animationsGet");
+        renderAnimationsSnapshot(data);
+        return data;
+      } catch (err) {
+        if (err.name !== "AbortError" && els.animActionNotice) {
+          els.animActionNotice.textContent = `[ERROR ANIM] ${err.message}`;
+        }
+        return null;
+      }
+    }
+
+    async function runAnimationAction(body, abortKey) {
+      try {
+        const res = await apiFetch(
+          "/api/animations",
+          { method: "POST", body },
+          abortKey || "animAct"
+        );
+        renderAnimationsSnapshot(res);
+        if (res && res.engine && !res.engine.has_work) {
+          syncStaticOverlayAfterStop();
+        }
+        if (els.animActionNotice) {
+          els.animActionNotice.textContent = `[RAM ANIM OK] ${body.action} · ${res.engine ? res.engine.active_track_count : 0} pista(s) activa(s).`;
+        }
+        return res;
+      } catch (err) {
+        if (err.name !== "AbortError" && els.animActionNotice) {
+          els.animActionNotice.textContent = `[ERROR ANIM] ${err.message}`;
+        }
+        return null;
+      }
     }
 
     function currentBrushRgba(transparent) {
@@ -1194,6 +2022,7 @@
         const [comp] = await Promise.all([
           apiFetch("/api/compositor", null, "compositor"),
           fetchLayers(true),
+          fetchAnimations(),
         ]);
         if (comp && comp.presets) populatePresets(comp.presets);
       },
@@ -1204,7 +2033,24 @@
         draftPixels = pixels.map((p) => p.slice());
         fetchLayers(false);
       },
-      onLayersUpdated: (data) => renderLayersSnapshot(data),
+      onLayersUpdated: (data) => {
+        renderLayersSnapshot(data);
+        syncAnimScopeIds();
+      },
+      onAnimationsUpdated: (data) => {
+        renderAnimationsSnapshot(data);
+        if (data && data.engine && !data.engine.has_work) {
+          syncStaticOverlayAfterStop();
+        }
+      },
+      onAnimationFrame: (data) => {
+        if (!data) return;
+        updateAnimHeaderStats(
+          data.engine,
+          data.audio,
+          animSnapshot ? animSnapshot.touch_reactive_enabled : Boolean(els.animTouchReactiveCheck && els.animTouchReactiveCheck.checked)
+        );
+      },
       onLedClick: (ledIdx, _item, ev) => {
         const mode = els.toolMode ? els.toolMode.value : "brush";
         if (ev && ev.shiftKey) {
@@ -1545,6 +2391,145 @@
       });
     }
 
+    if (els.animTouchReactiveCheck) {
+      els.animTouchReactiveCheck.addEventListener("change", () => {
+        runAnimationAction(
+          { action: "set_touch_reactive", enabled: els.animTouchReactiveCheck.checked },
+          "animTouchToggle"
+        );
+      });
+    }
+    if (els.btnSimTouch) {
+      els.btnSimTouch.addEventListener("click", () => {
+        const idx = ctrl.shared.selectedLed !== undefined ? Number(ctrl.shared.selectedLed) : 0;
+        runAnimationAction({ action: "simulate_touch", led_index: idx, pressed: true }, "animSimTouch");
+      });
+    }
+    if (els.btnTestVol25) {
+      els.btnTestVol25.addEventListener("click", () => {
+        runAnimationAction({ action: "simulate_volume", level: 0.25, muted: false }, "animVolSim");
+      });
+    }
+    if (els.btnTestVol85) {
+      els.btnTestVol85.addEventListener("click", () => {
+        runAnimationAction({ action: "simulate_volume", level: 0.85, muted: false }, "animVolSim");
+      });
+    }
+    if (els.btnTestVolMute) {
+      els.btnTestVolMute.addEventListener("click", () => {
+        runAnimationAction({ action: "simulate_volume", level: 0.0, muted: true }, "animVolSim");
+      });
+    }
+    if (els.btnTestVolLive) {
+      els.btnTestVolLive.addEventListener("click", () => {
+        runAnimationAction({ action: "simulate_volume", level: null, muted: null }, "animVolSim");
+      });
+    }
+    if (els.btnStopAllAnimations) {
+      els.btnStopAllAnimations.addEventListener("click", () => {
+        runAnimationAction({ action: "stop_all" }, "animStopAll");
+      });
+    }
+
+    document.querySelectorAll("[data-anim-preset]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const presetId = btn.dataset.animPreset;
+        if (presetId) runAnimationAction({ action: "load_preset", preset_id: presetId, replace: false }, "animPreset");
+      });
+    });
+
+    document.querySelectorAll("[data-anim-chip]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const kind = btn.dataset.animChip;
+        if (kind === "single_key") {
+          const idx = ctrl.shared.selectedLed !== undefined ? Number(ctrl.shared.selectedLed) : anchorLed;
+          if (els.animTargetModeSelect) els.animTargetModeSelect.value = "single_key";
+          if (els.animLedOrderText) els.animLedOrderText.value = String(idx);
+        } else if (kind === "selection") {
+          // Conserva el orden exacto en que el usuario hizo clic sobre el lienzo.
+          const ordered = Array.from(selected);
+          if (els.animTargetModeSelect) {
+            els.animTargetModeSelect.value = els.animTargetModeSelect.value === "custom_order" ? "custom_order" : "multi_key";
+          }
+          if (els.animLedOrderText) els.animLedOrderText.value = ordered.join(", ");
+        } else if (kind === "all_keys") {
+          if (els.animTargetModeSelect) els.animTargetModeSelect.value = "all_keys";
+          if (els.animRegionSelect) els.animRegionSelect.value = "keys";
+        } else if (kind === "chassis_all") {
+          if (els.animTargetModeSelect) els.animTargetModeSelect.value = "chassis_all";
+          if (els.animRegionSelect) els.animRegionSelect.value = "underglow";
+        } else if (kind === "f_row_order") {
+          if (els.animTargetModeSelect) els.animTargetModeSelect.value = "custom_order";
+          if (els.animRegionSelect) els.animRegionSelect.value = "f_row";
+          if (els.animLedOrderText) els.animLedOrderText.value = ANIM_LED_REGIONS.f_row.join(", ");
+        } else if (kind && ANIM_LED_REGIONS[kind]) {
+          if (els.animTargetModeSelect) els.animTargetModeSelect.value = "region";
+          if (els.animRegionSelect) els.animRegionSelect.value = kind;
+        }
+        syncAnimTargetVisibility();
+        updateAnimOrderPreview();
+      });
+    });
+
+    if (els.btnAnimClearOrder) {
+      els.btnAnimClearOrder.addEventListener("click", () => {
+        if (els.animLedOrderText) els.animLedOrderText.value = "";
+        updateAnimOrderPreview();
+      });
+    }
+    if (els.animLedOrderText) els.animLedOrderText.addEventListener("input", updateAnimOrderPreview);
+    if (els.animScopeSelect) els.animScopeSelect.addEventListener("change", () => syncAnimScopeIds());
+    if (els.animTargetModeSelect) els.animTargetModeSelect.addEventListener("change", syncAnimTargetVisibility);
+    if (els.animEffectSelect) els.animEffectSelect.addEventListener("change", syncAnimEffectVisibility);
+
+    if (els.animFadeColorBInput && els.animFadeUseColorBCheck) {
+      els.animFadeColorBInput.addEventListener("input", () => {
+        els.animFadeUseColorBCheck.checked = true;
+      });
+    }
+    if (els.animOnOffColorOffInput && els.animOnOffUseColorOffCheck) {
+      els.animOnOffColorOffInput.addEventListener("input", () => {
+        els.animOnOffUseColorOffCheck.checked = true;
+      });
+    }
+    if (els.animShiftColor3Input && els.animShiftUseColor3Check) {
+      els.animShiftColor3Input.addEventListener("input", () => {
+        els.animShiftUseColor3Check.checked = true;
+      });
+    }
+    if (els.animTouchColorBInput && els.animTouchUseColorBCheck) {
+      els.animTouchColorBInput.addEventListener("input", () => {
+        els.animTouchUseColorBCheck.checked = true;
+      });
+    }
+
+    if (els.btnSaveAnimationTrack) {
+      els.btnSaveAnimationTrack.addEventListener("click", async () => {
+        const track = readAnimTrackFromForm();
+        const prevIds = new Set(
+          (animSnapshot && Array.isArray(animSnapshot.tracks) ? animSnapshot.tracks : []).map((t) => t.id)
+        );
+        const action = editingTrackId ? "update_track" : "add_track";
+        const body = editingTrackId ? { action, id: editingTrackId, track } : { action, track };
+        const res = await runAnimationAction(body, "animSaveTrack");
+        if (res && !editingTrackId && els.animTrackIdInput && Array.isArray(res.tracks)) {
+          const created = res.tracks.find(
+            (t) => !t.ephemeral && (t.id === track.id || (!prevIds.has(t.id) && t.name === track.name))
+          );
+          if (created) {
+            loadAnimTrackIntoForm(created);
+            if (els.animActionNotice) {
+              els.animActionNotice.textContent = `[RAM ANIM OK] Pista '${created.id}' creada y activada.`;
+            }
+          }
+        }
+      });
+    }
+    if (els.btnResetAnimationForm) {
+      els.btnResetAnimationForm.addEventListener("click", resetAnimForm);
+    }
+
+    resetAnimForm();
     ctrl.loadBase();
   }
 
@@ -1737,10 +2722,25 @@
       rulePresetBox: document.getElementById("rulePresetBox"),
       rulePresetSelect: document.getElementById("rulePresetSelect"),
       ruleZoneBox: document.getElementById("ruleZoneBox"),
+      ruleAnimEffectSelect: document.getElementById("ruleAnimEffectSelect"),
+      ruleAnimUseColorBCheck: document.getElementById("ruleAnimUseColorBCheck"),
+      ruleAnimColorBInput: document.getElementById("ruleAnimColorBInput"),
+      ruleAnimSpeedInput: document.getElementById("ruleAnimSpeedInput"),
+      ruleAnimRepeatInput: document.getElementById("ruleAnimRepeatInput"),
       btnSaveRule: document.getElementById("btnSaveRule"),
       btnNewRule: document.getElementById("btnNewRule"),
       btnClearPreview: document.getElementById("btnClearPreview"),
       rulesBody: document.getElementById("rulesBody"),
+    });
+
+    const ruleAnimCtrl = createRuleAnimationController({
+      effectSelect: els.ruleAnimEffectSelect,
+      useColorBCheck: els.ruleAnimUseColorBCheck,
+      colorBInput: els.ruleAnimColorBInput,
+      speedInput: els.ruleAnimSpeedInput,
+      repeatInput: els.ruleAnimRepeatInput,
+      defaultColorB: "#ff3cb4",
+      defaultSpeedMs: 1800,
     });
 
     let rulesCache = [];
@@ -1769,6 +2769,7 @@
       zoneChecks().forEach((chk) => {
         chk.checked = chk.dataset.zoneCheck === "underglow";
       });
+      ruleAnimCtrl.reset();
       syncModeVisibility();
     }
 
@@ -1795,6 +2796,7 @@
           inp.value = rgbToHex(rgba[0], rgba[1], rgba[2]);
         }
       });
+      ruleAnimCtrl.apply(rule.animation);
       syncModeVisibility();
     }
 
@@ -1827,6 +2829,7 @@
         preset_id: els.rulePresetSelect ? els.rulePresetSelect.value : "",
         zone_colors: zoneColors,
         brightness_mode: els.ruleBrightnessSelect && els.ruleBrightnessSelect.value ? els.ruleBrightnessSelect.value : null,
+        animation: ruleAnimCtrl.read(),
       };
     }
 
@@ -1911,7 +2914,8 @@
         tdSpec.className = "mono";
         const zoneCount = Object.keys(rule.zone_colors || {}).length;
         const modeTxt = rule.lighting_mode === "preset" ? `PRESET:${rule.preset_id}` : `ZONAS(${zoneCount})`;
-        tdSpec.textContent = `P${rule.priority} · ${modeTxt}${rule.brightness_mode ? ` · ${rule.brightness_mode}` : ""}`;
+        const animTxt = formatRuleAnimationText(rule.animation);
+        tdSpec.textContent = `P${rule.priority} · ${modeTxt}${rule.brightness_mode ? ` · ${rule.brightness_mode}` : ""}${animTxt}`;
 
         const tdState = document.createElement("td");
         const badge = document.createElement("span");
@@ -2162,12 +3166,27 @@
       azColorArrows: document.getElementById("azColorArrows"),
       azCheckEsc: document.getElementById("azCheckEsc"),
       azColorEsc: document.getElementById("azColorEsc"),
+      alertAnimEffectSelect: document.getElementById("alertAnimEffectSelect"),
+      alertAnimUseColorBCheck: document.getElementById("alertAnimUseColorBCheck"),
+      alertAnimColorBInput: document.getElementById("alertAnimColorBInput"),
+      alertAnimSpeedInput: document.getElementById("alertAnimSpeedInput"),
+      alertAnimRepeatInput: document.getElementById("alertAnimRepeatInput"),
       btnSaveAlertRule: document.getElementById("btnSaveAlertRule"),
       btnClearAlertForm: document.getElementById("btnClearAlertForm"),
       alertRulesCountBadge: document.getElementById("alertRulesCountBadge"),
       alertRulesTableBody: document.getElementById("alertRulesTableBody"),
       btnClearHistory: document.getElementById("btnClearHistory"),
       alertHistoryBody: document.getElementById("alertHistoryBody"),
+    });
+
+    const alertAnimCtrl = createRuleAnimationController({
+      effectSelect: els.alertAnimEffectSelect,
+      useColorBCheck: els.alertAnimUseColorBCheck,
+      colorBInput: els.alertAnimColorBInput,
+      speedInput: els.alertAnimSpeedInput,
+      repeatInput: els.alertAnimRepeatInput,
+      defaultColorB: "#ff9500",
+      defaultSpeedMs: 900,
     });
 
     let rulesCache = [];
@@ -2200,6 +3219,7 @@
       }
       if (els.azCheckEsc) els.azCheckEsc.checked = false;
       if (els.azColorEsc) els.azColorEsc.value = "#ff3b30";
+      alertAnimCtrl.reset();
     }
 
     function loadAlertRuleIntoForm(rule) {
@@ -2229,6 +3249,7 @@
       if (els.azColorEsc && Array.isArray(rule.led_color)) {
         els.azColorEsc.value = rgbToHex(rule.led_color[0], rule.led_color[1], rule.led_color[2]);
       }
+      alertAnimCtrl.apply(rule.animation);
     }
 
     function readAlertRuleFromForm() {
@@ -2261,6 +3282,7 @@
         zone_colors: zoneColors,
         led_indices: ledIndices,
         led_color: ledColor,
+        animation: alertAnimCtrl.read(),
       };
     }
 
@@ -2409,7 +3431,7 @@
         }
         const zText = document.createElement("div");
         zText.className = "mono";
-        zText.textContent = zlist.join(", ") || "f_row, underglow";
+        zText.textContent = (zlist.join(", ") || "f_row, underglow") + formatRuleAnimationText(r.animation);
         const badge = document.createElement("span");
         badge.className = "badge-status " + (r.enabled ? "is-solid" : "is-muted");
         badge.textContent = r.enabled ? "[ACTIVA]" : "[PAUSA]";
@@ -2699,18 +3721,18 @@
     if (els.btnSendWebhook) {
       els.btnSendWebhook.addEventListener("click", async () => {
         try {
+          const body = {
+            title: els.webhookTitleInput ? els.webhookTitleInput.value.trim() : "Aviso Webhook",
+            event_key: els.webhookEventInput ? els.webhookEventInput.value.trim() : "task_done",
+            severity: els.webhookSeveritySelect ? els.webhookSeveritySelect.value : "success",
+            color: els.webhookColorInput ? els.webhookColorInput.value : "#00e676",
+            zones: ["f_row", "underglow"],
+          };
+          const whAnim = alertAnimCtrl.read();
+          if (whAnim) body.animation = whAnim;
           const res = await apiFetch(
             "/api/notify",
-            {
-              method: "POST",
-              body: {
-                title: els.webhookTitleInput ? els.webhookTitleInput.value.trim() : "Aviso Webhook",
-                event_key: els.webhookEventInput ? els.webhookEventInput.value.trim() : "task_done",
-                severity: els.webhookSeveritySelect ? els.webhookSeveritySelect.value : "success",
-                color: els.webhookColorInput ? els.webhookColorInput.value : "#00e676",
-                zones: ["f_row", "underglow"],
-              },
-            },
+            { method: "POST", body },
             "sendWhk"
           );
           applyAlertsSnapshot(res);
@@ -2810,6 +3832,11 @@
       wazColorArrows: document.getElementById("wazColorArrows"),
       wazCheckKeys: document.getElementById("wazCheckKeys"),
       wazColorKeys: document.getElementById("wazColorKeys"),
+      waAnimEffectSelect: document.getElementById("waAnimEffectSelect"),
+      waAnimUseColorBCheck: document.getElementById("waAnimUseColorBCheck"),
+      waAnimColorBInput: document.getElementById("waAnimColorBInput"),
+      waAnimSpeedInput: document.getElementById("waAnimSpeedInput"),
+      waAnimRepeatInput: document.getElementById("waAnimRepeatInput"),
       btnSaveWaConfig: document.getElementById("btnSaveWaConfig"),
       btnAckWa: document.getElementById("btnAckWa"),
       btnProbeWinrt: document.getElementById("btnProbeWinrt"),
@@ -2823,6 +3850,16 @@
       waLastEventUtc: document.getElementById("waLastEventUtc"),
     });
 
+    const waAnimCtrl = createRuleAnimationController({
+      effectSelect: els.waAnimEffectSelect,
+      useColorBCheck: els.waAnimUseColorBCheck,
+      colorBInput: els.waAnimColorBInput,
+      speedInput: els.waAnimSpeedInput,
+      repeatInput: els.waAnimRepeatInput,
+      defaultColorB: "#00dcff",
+      defaultSpeedMs: 1400,
+    });
+
     const zoneWidgets = [
       { zone: "indicators", check: els.wazCheckIndicators, color: els.wazColorIndicators, def: "#25d366" },
       { zone: "underglow", check: els.wazCheckUnderglow, color: els.wazColorUnderglow, def: "#25d366" },
@@ -2834,21 +3871,6 @@
 
     let formSynced = false;
     let initialLoaded = false;
-
-    function parseLedIndicesText(rawText) {
-      const tokens = String(rawText || "")
-        .split(/[\s,;]+/)
-        .map((x) => x.trim())
-        .filter(Boolean);
-      const out = [];
-      for (const tok of tokens) {
-        const n = Number(tok);
-        if (Number.isInteger(n) && n >= 0 && n <= 118 && !out.includes(n)) {
-          out.push(n);
-        }
-      }
-      return out;
-    }
 
     function populateFormFromConfig(cfg) {
       if (!cfg) return;
@@ -2874,6 +3896,7 @@
           w.color.value = rgba ? rgbToHex(rgba[0], rgba[1], rgba[2]) : w.def;
         }
       }
+      waAnimCtrl.apply(cfg.animation);
       formSynced = true;
     }
 
@@ -2884,7 +3907,7 @@
           zoneColors[w.zone] = hexToRgba(w.color.value, 255);
         }
       }
-      const ledIndices = parseLedIndicesText(els.waLedIndicesInput ? els.waLedIndicesInput.value : "");
+      const ledIndices = parseOrderedLedIndices(els.waLedIndicesInput ? els.waLedIndicesInput.value : "");
       const ledColor = els.waLedColorInput ? hexToRgba(els.waLedColorInput.value, 255) : [37, 211, 102, 255];
       return {
         auto_enabled: els.waAutoEnabledCheck ? els.waAutoEnabledCheck.checked : false,
@@ -2898,6 +3921,7 @@
         zone_colors: zoneColors,
         led_indices: ledIndices,
         led_color: ledIndices.length > 0 ? ledColor : null,
+        animation: waAnimCtrl.read(),
       };
     }
 
