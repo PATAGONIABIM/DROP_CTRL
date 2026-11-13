@@ -261,6 +261,18 @@
       const data = parseData(ev);
       if (data && handlers.onOverlayStopped) handlers.onOverlayStopped(data);
     });
+    source.addEventListener("window_changed", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onWindowChanged) handlers.onWindowChanged(data);
+    });
+    source.addEventListener("profiles_updated", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onProfilesUpdated) handlers.onProfilesUpdated(data);
+    });
+    source.addEventListener("layers_updated", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onLayersUpdated) handlers.onLayersUpdated(data);
+    });
     source.addEventListener("log", (ev) => {
       const data = parseData(ev);
       if (data && handlers.onLog) handlers.onLog(data);
@@ -307,6 +319,8 @@
       layout: null,
       pixels: new Array(119).fill(null).map(() => [0, 0, 0, 0]),
       selectedLed: 0,
+      activeLayer: 0,
+      mappedByLed: {},
       status: null,
     };
 
@@ -330,7 +344,14 @@
       const px = shared.pixels[ledIdx] || [0, 0, 0, 0];
       if (els.inspectorLed) els.inspectorLed.textContent = `LED #${String(ledIdx).padStart(3, "0")}`;
       if (els.inspectorKey) {
-        els.inspectorKey.textContent = item ? `${item.label} (${item.kind.toUpperCase()})` : "--";
+        if (item) {
+          const mk = shared.mappedByLed && shared.mappedByLed[ledIdx];
+          els.inspectorKey.textContent = mk
+            ? `${item.label} -> [L${shared.activeLayer}: ${mk.keycode_name} ${mk.keycode_hex}]`
+            : `${item.label} (${item.kind.toUpperCase()})`;
+        } else {
+          els.inspectorKey.textContent = "--";
+        }
       }
       if (els.inspectorRgba) {
         els.inspectorRgba.textContent = `RGBA(${px[0]}, ${px[1]}, ${px[2]}, ${px[3]})`;
@@ -412,11 +433,16 @@
         const [layout, status, overlay, logData] = await Promise.all([
           apiFetch("/api/layout", null, "layout"),
           apiFetch("/api/status?refresh=1", null, "status"),
-          apiFetch("/api/overlay?layer=0", null, "overlay"),
+          apiFetch("/api/overlay", null, "overlay"),
           apiFetch("/api/logs", null, "logs"),
         ]);
         shared.layout = layout;
+        shared.activeLayer = Number(overlay.active_layer !== undefined ? overlay.active_layer : overlay.layer || 0);
         shared.pixels = overlay.pixels || shared.pixels;
+        shared.mappedByLed = {};
+        if (Array.isArray(overlay.mapped_keys)) {
+          for (const mk of overlay.mapped_keys) shared.mappedByLed[mk.led] = mk;
+        }
         renderKeyboardGrid(els.kbdGrid, layout, shared.pixels, (ledIdx, item, ev) => {
           if (cb.onLedClick) {
             cb.onLedClick(ledIdx, item, ev);
@@ -439,7 +465,11 @@
     async function stopOverlay() {
       if (els.actionNotice) els.actionNotice.textContent = "[RESTAURANDO RAM...]";
       try {
-        const res = await apiFetch("/api/overlay/stop", { method: "POST", body: { layer: 0 } }, "stop");
+        const res = await apiFetch(
+          "/api/overlay/stop",
+          { method: "POST", body: { layer: Number(shared.activeLayer || 0) } },
+          "stop"
+        );
         if (Array.isArray(res.pixels)) {
           shared.pixels = res.pixels;
           updateKeyboardPixels(els.kbdGrid, shared.pixels);
@@ -469,7 +499,8 @@
       },
       onStatus: applyStatus,
       onOverlayUpdated: (data) => {
-        if (Array.isArray(data.pixels)) {
+        const sameLayer = data.layer === undefined || Number(data.layer) === Number(shared.activeLayer);
+        if (sameLayer && Array.isArray(data.pixels)) {
           shared.pixels = data.pixels;
           updateKeyboardPixels(els.kbdGrid, shared.pixels);
           updateInspector(shared.selectedLed);
@@ -477,12 +508,22 @@
         }
       },
       onOverlayStopped: (data) => {
-        if (Array.isArray(data.pixels)) {
+        const sameLayer = data.layer === undefined || Number(data.layer) === Number(shared.activeLayer);
+        if (sameLayer && Array.isArray(data.pixels)) {
           shared.pixels = data.pixels;
           updateKeyboardPixels(els.kbdGrid, shared.pixels);
           updateInspector(shared.selectedLed);
           if (cb.onOverlayStopped) cb.onOverlayStopped(data);
         }
+      },
+      onLayersUpdated: (data) => {
+        if (cb.onLayersUpdated) cb.onLayersUpdated(data);
+      },
+      onWindowChanged: (data) => {
+        if (cb.onWindowChanged) cb.onWindowChanged(data);
+      },
+      onProfilesUpdated: (data) => {
+        if (cb.onProfilesUpdated) cb.onProfilesUpdated(data);
       },
       onLog: (entry) => prependLog(els.logBody, entry, 120),
     });
@@ -550,6 +591,20 @@
 
   function initLightingPage() {
     const els = Object.assign(readCommonElements(), {
+      editorCardTitle: document.getElementById("editorCardTitle"),
+      layerStrip: document.getElementById("layerStrip"),
+      btnScanLayers: document.getElementById("btnScanLayers"),
+      btnToggleLayerEnable: document.getElementById("btnToggleLayerEnable"),
+      btnClearLayer: document.getElementById("btnClearLayer"),
+      addLayerTarget: document.getElementById("addLayerTarget"),
+      addLayerMode: document.getElementById("addLayerMode"),
+      addCompLayerWrap: document.getElementById("addCompLayerWrap"),
+      addCompLayerName: document.getElementById("addCompLayerName"),
+      addLayerColor: document.getElementById("addLayerColor"),
+      btnAddLayer: document.getElementById("btnAddLayer"),
+      mappedKeysSummary: document.getElementById("mappedKeysSummary"),
+      mappedKeysTags: document.getElementById("mappedKeysTags"),
+      btnSelectMappedKeys: document.getElementById("btnSelectMappedKeys"),
       toolMode: document.getElementById("toolMode"),
       colorPicker: document.getElementById("colorPicker"),
       rInput: document.getElementById("rInput"),
@@ -577,6 +632,14 @@
       matrixVal: document.getElementById("matrixVal"),
       matrixSpeed: document.getElementById("matrixSpeed"),
       btnMatrixApply: document.getElementById("btnMatrixApply"),
+      rgbLayerIdx: document.getElementById("rgbLayerIdx"),
+      rgbLayerEnable: document.getElementById("rgbLayerEnable"),
+      rgbLayerMode: document.getElementById("rgbLayerMode"),
+      rgbLayerHue: document.getElementById("rgbLayerHue"),
+      rgbLayerSat: document.getElementById("rgbLayerSat"),
+      rgbLayerVal: document.getElementById("rgbLayerVal"),
+      btnRgbLayerApply: document.getElementById("btnRgbLayerApply"),
+      compositorLayersBody: document.getElementById("compositorLayersBody"),
       btnEepromPrep: document.getElementById("btnEepromPrep"),
       eepromConfirmBox: document.getElementById("eepromConfirmBox"),
       btnEepromConfirm: document.getElementById("btnEepromConfirm"),
@@ -585,6 +648,9 @@
 
     const selected = new Set([0]);
     let anchorLed = 0;
+    let activeLayer = 0;
+    let layersSnapshot = null;
+    let mappedLedSet = new Set();
     let draftPixels = new Array(119).fill(null).map(() => [0, 0, 0, 0]);
     let debounceTimer = null;
 
@@ -612,16 +678,260 @@
       if (els.alphaVal) els.alphaVal.textContent = String(px[3]);
     }
 
+    function applyLayerMappedHighlights(mappedList) {
+      mappedLedSet = new Set();
+      ctrl.shared.mappedByLed = {};
+      if (Array.isArray(mappedList)) {
+        for (const item of mappedList) {
+          mappedLedSet.add(Number(item.led));
+          ctrl.shared.mappedByLed[item.led] = item;
+        }
+      }
+      if (els.kbdGrid) {
+        const cells = els.kbdGrid.querySelectorAll(".led-cell");
+        for (const cell of cells) {
+          const idx = Number(cell.dataset.led);
+          cell.classList.toggle("is-layer-mapped", mappedLedSet.has(idx));
+        }
+      }
+      if (els.mappedKeysTags) {
+        els.mappedKeysTags.innerHTML = "";
+        const items = Array.isArray(mappedList) ? mappedList : [];
+        for (const item of items) {
+          const tag = document.createElement("button");
+          tag.type = "button";
+          tag.className = "keymap-tag";
+          tag.textContent = `${item.label} -> ${item.keycode_name}`;
+          tag.title = `LED #${item.led} | Keycode ${item.keycode_hex}`;
+          tag.addEventListener("click", () => {
+            selected.clear();
+            selected.add(Number(item.led));
+            anchorLed = Number(item.led);
+            syncSelectionCount();
+            ctrl.updateInspector(Number(item.led));
+          });
+          els.mappedKeysTags.appendChild(tag);
+        }
+      }
+    }
+
+    function findActiveLayerInfo() {
+      if (!layersSnapshot || !Array.isArray(layersSnapshot.hardware_layers)) return null;
+      return layersSnapshot.hardware_layers.find((x) => Number(x.layer) === Number(activeLayer)) || null;
+    }
+
+    function syncActiveLayerUi() {
+      const info = findActiveLayerInfo();
+      const layerTitle = info ? info.name : `CAPA ${activeLayer}`;
+      if (els.editorCardTitle) {
+        els.editorCardTitle.textContent = `EDITOR VISUAL 119 LEDs (${layerTitle} · SOLO RAM)`;
+      }
+      if (els.btnToggleLayerEnable) {
+        const isEn = Boolean(info && info.overlay_enable);
+        els.btnToggleLayerEnable.textContent = isEn
+          ? `DESHABILITAR CAPA L${activeLayer}`
+          : `HABILITAR CAPA L${activeLayer}`;
+      }
+      if (info) {
+        applyLayerMappedHighlights(info.mapped_keys || []);
+        if (els.mappedKeysSummary) {
+          const cnt = info.mapped_keys_count;
+          const cntText = cnt === null || cnt === undefined
+            ? "keymap no escaneado"
+            : `${cnt} tecla(s) mapeadas en QMK`;
+          els.mappedKeysSummary.textContent = `${info.name} | Overlay RAM=${info.overlay_enable ? "ACTIVA" : "OFF"} (${info.lit_count}/119 LEDs) | ${cntText}`;
+        }
+        const rl = info.rgb_layer;
+        if (rl) {
+          if (els.rgbLayerIdx) els.rgbLayerIdx.textContent = String(activeLayer);
+          if (els.rgbLayerEnable) els.rgbLayerEnable.checked = Boolean(rl.enable);
+          if (els.rgbLayerMode && document.activeElement !== els.rgbLayerMode) {
+            els.rgbLayerMode.value = String(rl.mode === 255 ? 1 : rl.mode);
+          }
+          if (els.rgbLayerHue && document.activeElement !== els.rgbLayerHue) els.rgbLayerHue.value = String(rl.hue);
+          if (els.rgbLayerSat && document.activeElement !== els.rgbLayerSat) els.rgbLayerSat.value = String(rl.sat);
+          if (els.rgbLayerVal && document.activeElement !== els.rgbLayerVal) els.rgbLayerVal.value = String(rl.val);
+        }
+      }
+    }
+
+    function renderCompositorTable(compLayers) {
+      if (!els.compositorLayersBody) return;
+      els.compositorLayersBody.innerHTML = "";
+      if (!Array.isArray(compLayers) || compLayers.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.className = "muted";
+        td.textContent = "Sin capas en compositor.";
+        tr.appendChild(td);
+        els.compositorLayersBody.appendChild(tr);
+        return;
+      }
+      for (const item of compLayers) {
+        const tr = document.createElement("tr");
+        const tdName = document.createElement("td");
+        tdName.className = "mono";
+        tdName.textContent = item.name;
+        const tdPrio = document.createElement("td");
+        tdPrio.className = "mono";
+        tdPrio.textContent = String(item.priority);
+        const tdLeds = document.createElement("td");
+        tdLeds.className = "mono";
+        tdLeds.textContent = `${item.non_transparent_leds}/119`;
+        const tdAct = document.createElement("td");
+        if (item.name === "base") {
+          const b = document.createElement("span");
+          b.className = "badge-status is-solid";
+          b.textContent = "[BASE L0]";
+          tdAct.appendChild(b);
+        } else {
+          const btnTog = document.createElement("button");
+          btnTog.type = "button";
+          btnTog.className = "btn btn-sm " + (item.enabled ? "btn-primary" : "");
+          btnTog.textContent = item.enabled ? "[ON]" : "[OFF]";
+          btnTog.addEventListener("click", async () => {
+            await runLayerAction({ action: "toggle_compositor_layer", name: item.name, enabled: !item.enabled });
+          });
+          tdAct.appendChild(btnTog);
+          if (item.custom) {
+            const btnDel = document.createElement("button");
+            btnDel.type = "button";
+            btnDel.className = "btn btn-sm";
+            btnDel.textContent = "ELIMINAR";
+            btnDel.addEventListener("click", async () => {
+              await runLayerAction({ action: "delete_compositor_layer", name: item.name });
+            });
+            tdAct.appendChild(btnDel);
+          }
+        }
+        tr.append(tdName, tdPrio, tdLeds, tdAct);
+        els.compositorLayersBody.appendChild(tr);
+      }
+    }
+
+    function renderLayersSnapshot(data) {
+      if (!data) return;
+      layersSnapshot = data;
+      if (data.active_layer !== undefined) {
+        activeLayer = Number(data.active_layer);
+        ctrl.shared.activeLayer = activeLayer;
+      }
+      if (els.layerStrip && Array.isArray(data.hardware_layers)) {
+        els.layerStrip.innerHTML = "";
+        for (const item of data.hardware_layers) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "layer-pill" + (Number(item.layer) === activeLayer ? " is-selected" : "");
+          pill.dataset.layer = String(item.layer);
+
+          const head = document.createElement("div");
+          head.className = "layer-pill-head";
+          const title = document.createElement("span");
+          title.className = "layer-pill-name";
+          title.textContent = item.name;
+          const badge = document.createElement("span");
+          badge.className = "badge-status " + (item.overlay_enable ? "is-solid" : "is-muted");
+          badge.textContent = item.overlay_enable ? "[ACTIVA]" : "[OFF]";
+          head.append(title, badge);
+
+          const meta = document.createElement("div");
+          meta.className = "layer-pill-meta";
+          const kmLabel = item.mapped_keys_count === null || item.mapped_keys_count === undefined
+            ? "keymap ?"
+            : `${item.mapped_keys_count} teclas`;
+          const rlText = item.rgb_layer && item.rgb_layer.enable ? " · RGBL" : "";
+          meta.textContent = `${item.lit_count}/119 LEDs · ${kmLabel}${rlText}`;
+
+          pill.append(head, meta);
+          pill.addEventListener("click", () => selectHardwareLayer(Number(item.layer)));
+          els.layerStrip.appendChild(pill);
+        }
+      }
+      renderCompositorTable(data.compositor_layers || []);
+      syncActiveLayerUi();
+      ctrl.updateInspector(ctrl.shared.selectedLed);
+    }
+
+    async function fetchLayers(scanKeymap) {
+      if (els.actionNotice && scanKeymap) els.actionNotice.textContent = "[ESCANEANDO CAPAS L0..L7 + TECLAS QMK...]";
+      try {
+        const res = await apiFetch(
+          `/api/layers?scan_keymap=${scanKeymap ? 1 : 0}`,
+          null,
+          "layers"
+        );
+        renderLayersSnapshot(res);
+        if (els.actionNotice && scanKeymap) {
+          els.actionNotice.textContent = `[CAPAS OK] ${res.layer_count || 8} capas leidas de RAM/Keymap`;
+        }
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR CAPAS] ${err.message}`;
+        }
+      }
+    }
+
+    async function selectHardwareLayer(layer) {
+      try {
+        const res = await apiFetch(
+          "/api/layers/action",
+          { method: "POST", body: { action: "select", layer, scan_keymap: true } },
+          "layerAction"
+        );
+        activeLayer = Number(layer);
+        ctrl.shared.activeLayer = activeLayer;
+        if (res.overlay && Array.isArray(res.overlay.pixels)) {
+          draftPixels = res.overlay.pixels.map((p) => p.slice());
+          ctrl.shared.pixels = draftPixels;
+          updateKeyboardPixels(els.kbdGrid, draftPixels);
+        }
+        if (res.layers) renderLayersSnapshot(res.layers);
+        if (els.actionNotice) els.actionNotice.textContent = `[CAPA L${activeLayer}] Lista para editar en RAM`;
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      }
+    }
+
+    async function runLayerAction(body) {
+      try {
+        const res = await apiFetch(
+          "/api/layers/action",
+          { method: "POST", body },
+          "layerAction"
+        );
+        if (res.overlay && Array.isArray(res.overlay.pixels)) {
+          if (res.overlay.layer !== undefined) {
+            activeLayer = Number(res.overlay.layer);
+            ctrl.shared.activeLayer = activeLayer;
+          }
+          draftPixels = res.overlay.pixels.map((p) => p.slice());
+          ctrl.shared.pixels = draftPixels;
+          updateKeyboardPixels(els.kbdGrid, draftPixels);
+        }
+        if (res.layers) renderLayersSnapshot(res.layers);
+        if (els.actionNotice) els.actionNotice.textContent = `[CAPA OK] ${res.action}`;
+        return res;
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR CAPA] ${err.message}`;
+        }
+        return null;
+      }
+    }
+
     async function pushDraftToRam() {
       if (!ctrl.shared.status || !ctrl.shared.status.connected) return;
-      if (els.actionNotice) els.actionNotice.textContent = "[SINCRONIZANDO RAM...]";
+      if (els.actionNotice) els.actionNotice.textContent = `[SINCRONIZANDO L${activeLayer} RAM...]`;
       try {
         const res = await apiFetch(
           "/api/overlay/apply",
           {
             method: "POST",
             body: {
-              layer: 0,
+              layer: activeLayer,
               pixels: draftPixels,
               brightness_mode: els.brightnessSelect ? els.brightnessSelect.value : "BOOST",
               auto_enable: true,
@@ -635,8 +945,9 @@
           updateKeyboardPixels(els.kbdGrid, draftPixels);
           ctrl.updateInspector(ctrl.shared.selectedLed);
         }
+        fetchLayers(false);
         if (els.actionNotice) {
-          els.actionNotice.textContent = `[RAM OK] ${res.tx_packets} tramas · ${res.estimated_power_pct}%`;
+          els.actionNotice.textContent = `[RAM OK L${activeLayer}] ${res.tx_packets} tramas · ${res.estimated_power_pct}%`;
         }
       } catch (err) {
         if (err.name === "AbortError") return;
@@ -671,6 +982,10 @@
       onStatus: (status, canControl) => {
         if (els.btnEepromPrep) els.btnEepromPrep.disabled = !canControl;
         if (els.btnMatrixApply) els.btnMatrixApply.disabled = !status.connected;
+        if (els.btnToggleLayerEnable) els.btnToggleLayerEnable.disabled = !canControl;
+        if (els.btnClearLayer) els.btnClearLayer.disabled = !canControl;
+        if (els.btnAddLayer) els.btnAddLayer.disabled = !canControl;
+        if (els.btnRgbLayerApply) els.btnRgbLayerApply.disabled = !status.connected;
         if (status.lighting) {
           if (els.brightnessSelect && document.activeElement !== els.brightnessSelect) {
             els.brightnessSelect.value = status.lighting.brightness_mode || "ESTANDAR";
@@ -687,9 +1002,13 @@
         }
       },
       onLoaded: async (shared) => {
+        activeLayer = Number(shared.activeLayer || 0);
         draftPixels = shared.pixels.map((p) => p.slice());
         syncSelectionCount();
-        const comp = await apiFetch("/api/compositor", null, "compositor");
+        const [comp] = await Promise.all([
+          apiFetch("/api/compositor", null, "compositor"),
+          fetchLayers(true),
+        ]);
         if (comp && comp.presets) populatePresets(comp.presets);
       },
       onOverlayUpdated: (data) => {
@@ -697,7 +1016,9 @@
       },
       onPixelsReplaced: (pixels) => {
         draftPixels = pixels.map((p) => p.slice());
+        fetchLayers(false);
       },
+      onLayersUpdated: (data) => renderLayersSnapshot(data),
       onLedClick: (ledIdx, _item, ev) => {
         const mode = els.toolMode ? els.toolMode.value : "brush";
         if (ev && ev.shiftKey) {
@@ -814,7 +1135,7 @@
         try {
           const res = await apiFetch(
             "/api/presets/load",
-            { method: "POST", body: { id: els.presetSelect.value, layer: 0 } },
+            { method: "POST", body: { id: els.presetSelect.value, layer: activeLayer } },
             "presetLoad"
           );
           if (Array.isArray(res.pixels)) {
@@ -823,14 +1144,94 @@
             updateKeyboardPixels(els.kbdGrid, draftPixels);
             ctrl.updateInspector(ctrl.shared.selectedLed);
           }
+          fetchLayers(false);
           if (els.actionNotice) {
-            els.actionNotice.textContent = `[PRESET] ${res.preset_title || els.presetSelect.value} (${res.tx_packets} tramas)`;
+            els.actionNotice.textContent = `[PRESET L${activeLayer}] ${res.preset_title || els.presetSelect.value} (${res.tx_packets} tramas)`;
           }
         } catch (err) {
           if (err.name !== "AbortError" && els.actionNotice) {
             els.actionNotice.textContent = `[ERROR] ${err.message}`;
           }
         }
+      });
+    }
+
+    if (els.btnScanLayers) {
+      els.btnScanLayers.addEventListener("click", () => fetchLayers(true));
+    }
+    if (els.btnToggleLayerEnable) {
+      els.btnToggleLayerEnable.addEventListener("click", () => {
+        const info = findActiveLayerInfo();
+        const nextEn = info ? !info.overlay_enable : true;
+        runLayerAction({ action: "toggle_overlay_layer", layer: activeLayer, enable: nextEn });
+      });
+    }
+    if (els.btnClearLayer) {
+      els.btnClearLayer.addEventListener("click", () => {
+        runLayerAction({ action: "clear_overlay_layer", layer: activeLayer, disable: false });
+      });
+    }
+    if (els.addLayerMode && els.addCompLayerWrap) {
+      const syncAddModeUi = () => {
+        const isComp = els.addLayerMode.value === "compositor";
+        els.addCompLayerWrap.classList.toggle("is-hidden", !isComp);
+        if (els.addLayerTarget) els.addLayerTarget.disabled = isComp;
+      };
+      els.addLayerMode.addEventListener("change", syncAddModeUi);
+      syncAddModeUi();
+    }
+    if (els.btnAddLayer) {
+      els.btnAddLayer.addEventListener("click", () => {
+        const mode = els.addLayerMode ? els.addLayerMode.value : "mapped_keys";
+        const color = els.addLayerColor ? els.addLayerColor.value : "#00dcff";
+        if (mode === "compositor") {
+          const name = els.addCompLayerName ? els.addCompLayerName.value.trim() : "";
+          const pxArr = new Array(119).fill(null).map(() => [0, 0, 0, 0]);
+          const [r, g, b] = hexToRgba(color, 255);
+          if (selected.size > 0 && selected.size < 119) {
+            for (const id of selected) pxArr[id] = [r, g, b, 255];
+            runLayerAction({ action: "add_compositor_layer", name: name || "capa_extra", priority: 150, pixels: pxArr });
+          } else {
+            runLayerAction({ action: "add_compositor_layer", name: name || "capa_extra", priority: 150, zone: "wasd", color });
+          }
+          return;
+        }
+        const targetRaw = els.addLayerTarget ? els.addLayerTarget.value : "auto";
+        const body = {
+          action: "add_overlay_layer",
+          strategy: mode,
+          color,
+          brightness_mode: els.brightnessSelect ? els.brightnessSelect.value : "BOOST",
+          enable: true,
+          auto_select: true,
+        };
+        if (targetRaw !== "auto") body.layer = Number(targetRaw);
+        runLayerAction(body);
+      });
+    }
+    if (els.btnSelectMappedKeys) {
+      els.btnSelectMappedKeys.addEventListener("click", () => {
+        selected.clear();
+        for (const id of mappedLedSet) selected.add(id);
+        syncSelectionCount();
+        if (els.actionNotice) {
+          els.actionNotice.textContent = mappedLedSet.size > 0
+            ? `[SELECCION CAPA L${activeLayer}] ${mappedLedSet.size} tecla(s) mapeadas`
+            : `[AVISO] Capa L${activeLayer} sin teclas QMK propias mapeadas`;
+        }
+      });
+    }
+    if (els.btnRgbLayerApply) {
+      els.btnRgbLayerApply.addEventListener("click", () => {
+        runLayerAction({
+          action: "set_rgb_layer",
+          layer: activeLayer,
+          enable: els.rgbLayerEnable ? els.rgbLayerEnable.checked : false,
+          mode: Number(els.rgbLayerMode ? els.rgbLayerMode.value : 1),
+          hue: Number(els.rgbLayerHue ? els.rgbLayerHue.value : 0),
+          sat: Number(els.rgbLayerSat ? els.rgbLayerSat.value : 255),
+          val: Number(els.rgbLayerVal ? els.rgbLayerVal.value : 159),
+        });
       });
     }
 
@@ -1129,6 +1530,407 @@
     ctrl.loadBase();
   }
 
+  function initProfilesPage() {
+    const els = Object.assign(readCommonElements(), {
+      autoProfileCheck: document.getElementById("autoProfileCheck"),
+      openWindowsSelect: document.getElementById("openWindowsSelect"),
+      btnCaptureOpenWindow: document.getElementById("btnCaptureOpenWindow"),
+      btnCaptureActive: document.getElementById("btnCaptureActive"),
+      btnRefreshWindows: document.getElementById("btnRefreshWindows"),
+      currentProcVal: document.getElementById("currentProcVal"),
+      currentTitleVal: document.getElementById("currentTitleVal"),
+      matchedRuleVal: document.getElementById("matchedRuleVal"),
+      ruleIdInput: document.getElementById("ruleIdInput"),
+      ruleNameInput: document.getElementById("ruleNameInput"),
+      ruleEnabledCheck: document.getElementById("ruleEnabledCheck"),
+      rulePriorityInput: document.getElementById("rulePriorityInput"),
+      ruleProcessInput: document.getElementById("ruleProcessInput"),
+      ruleTitleInput: document.getElementById("ruleTitleInput"),
+      ruleModeSelect: document.getElementById("ruleModeSelect"),
+      ruleBrightnessSelect: document.getElementById("ruleBrightnessSelect"),
+      rulePresetBox: document.getElementById("rulePresetBox"),
+      rulePresetSelect: document.getElementById("rulePresetSelect"),
+      ruleZoneBox: document.getElementById("ruleZoneBox"),
+      btnSaveRule: document.getElementById("btnSaveRule"),
+      btnNewRule: document.getElementById("btnNewRule"),
+      btnClearPreview: document.getElementById("btnClearPreview"),
+      rulesBody: document.getElementById("rulesBody"),
+    });
+
+    let rulesCache = [];
+    let currentWin = null;
+    let activeRuleId = null;
+
+    const zoneChecks = () => document.querySelectorAll("[data-zone-check]");
+    const zoneColorInput = (zone) =>
+      document.querySelector(`[data-zone-color="${zone}"]`);
+
+    function syncModeVisibility() {
+      const mode = els.ruleModeSelect ? els.ruleModeSelect.value : "zones";
+      if (els.rulePresetBox) els.rulePresetBox.classList.toggle("is-hidden", mode !== "preset");
+      if (els.ruleZoneBox) els.ruleZoneBox.classList.toggle("is-hidden", mode !== "zones");
+    }
+
+    function resetRuleForm() {
+      if (els.ruleIdInput) els.ruleIdInput.value = "";
+      if (els.ruleNameInput) els.ruleNameInput.value = "";
+      if (els.ruleEnabledCheck) els.ruleEnabledCheck.checked = true;
+      if (els.rulePriorityInput) els.rulePriorityInput.value = "150";
+      if (els.ruleProcessInput) els.ruleProcessInput.value = "";
+      if (els.ruleTitleInput) els.ruleTitleInput.value = "";
+      if (els.ruleModeSelect) els.ruleModeSelect.value = "zones";
+      if (els.ruleBrightnessSelect) els.ruleBrightnessSelect.value = "";
+      zoneChecks().forEach((chk) => {
+        chk.checked = chk.dataset.zoneCheck === "underglow";
+      });
+      syncModeVisibility();
+    }
+
+    function loadRuleIntoForm(rule) {
+      if (!rule) return;
+      if (els.ruleIdInput) els.ruleIdInput.value = rule.id || "";
+      if (els.ruleNameInput) els.ruleNameInput.value = rule.name || "";
+      if (els.ruleEnabledCheck) els.ruleEnabledCheck.checked = Boolean(rule.enabled);
+      if (els.rulePriorityInput) els.rulePriorityInput.value = String(rule.priority ?? 100);
+      if (els.ruleProcessInput) els.ruleProcessInput.value = rule.process_match || "";
+      if (els.ruleTitleInput) els.ruleTitleInput.value = rule.title_contains || "";
+      if (els.ruleModeSelect) els.ruleModeSelect.value = rule.lighting_mode || "zones";
+      if (els.ruleBrightnessSelect) els.ruleBrightnessSelect.value = rule.brightness_mode || "";
+      if (els.rulePresetSelect && rule.preset_id) {
+        els.rulePresetSelect.value = rule.preset_id;
+      }
+      const zc = rule.zone_colors || {};
+      zoneChecks().forEach((chk) => {
+        const zone = chk.dataset.zoneCheck;
+        const rgba = zc[zone];
+        chk.checked = Array.isArray(rgba);
+        const inp = zoneColorInput(zone);
+        if (inp && Array.isArray(rgba)) {
+          inp.value = rgbToHex(rgba[0], rgba[1], rgba[2]);
+        }
+      });
+      syncModeVisibility();
+    }
+
+    function readRuleFromForm() {
+      const name = els.ruleNameInput ? els.ruleNameInput.value.trim() : "";
+      const processMatch = els.ruleProcessInput ? els.ruleProcessInput.value.trim() : "";
+      const titleContains = els.ruleTitleInput ? els.ruleTitleInput.value.trim() : "";
+      if (!name) throw new Error("Ingresa un nombre para la regla.");
+      if (!processMatch && !titleContains) {
+        throw new Error("Especifica al menos un proceso (.exe) o texto de titulo.");
+      }
+      const lightingMode = els.ruleModeSelect ? els.ruleModeSelect.value : "zones";
+      const zoneColors = {};
+      if (lightingMode === "zones") {
+        zoneChecks().forEach((chk) => {
+          if (!chk.checked) return;
+          const zone = chk.dataset.zoneCheck;
+          const inp = zoneColorInput(zone);
+          zoneColors[zone] = hexToRgba(inp ? inp.value : "#00dcff", 255);
+        });
+      }
+      return {
+        id: (els.ruleIdInput && els.ruleIdInput.value.trim()) || name,
+        name,
+        enabled: els.ruleEnabledCheck ? els.ruleEnabledCheck.checked : true,
+        priority: Number(els.rulePriorityInput ? els.rulePriorityInput.value : 150) || 100,
+        process_match: processMatch,
+        title_contains: titleContains,
+        lighting_mode: lightingMode,
+        preset_id: els.rulePresetSelect ? els.rulePresetSelect.value : "",
+        zone_colors: zoneColors,
+        brightness_mode: els.ruleBrightnessSelect && els.ruleBrightnessSelect.value ? els.ruleBrightnessSelect.value : null,
+      };
+    }
+
+    function renderWindowBanner(win, matchedId) {
+      currentWin = win || null;
+      activeRuleId = matchedId || null;
+      if (els.currentProcVal) {
+        els.currentProcVal.textContent = win && win.process_name ? win.process_name : "--";
+      }
+      if (els.currentTitleVal) {
+        els.currentTitleVal.textContent = win && win.window_title ? win.window_title : "--";
+      }
+      if (els.matchedRuleVal) {
+        const matched = rulesCache.find((r) => r.id === activeRuleId);
+        els.matchedRuleVal.textContent = matched
+          ? `[ACTIVA] ${matched.name}`
+          : activeRuleId
+            ? `[ACTIVA] ${activeRuleId}`
+            : "[SIN REGLA ACTIVA]";
+      }
+    }
+
+    function populatePresets(presets) {
+      if (!els.rulePresetSelect || !presets) return;
+      const prev = els.rulePresetSelect.value;
+      els.rulePresetSelect.innerHTML = "";
+      for (const p of [...(presets.builtin || []), ...(presets.saved || [])]) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = `${p.title} (${p.brightness_mode})`;
+        els.rulePresetSelect.appendChild(opt);
+      }
+      if (prev) els.rulePresetSelect.value = prev;
+    }
+
+    function populateOpenWindows(windows) {
+      if (!els.openWindowsSelect || !Array.isArray(windows)) return;
+      els.openWindowsSelect.innerHTML = "";
+      if (windows.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "Sin ventanas detectadas";
+        els.openWindowsSelect.appendChild(opt);
+        return;
+      }
+      for (const w of windows) {
+        const opt = document.createElement("option");
+        opt.value = w.process_name || "";
+        const shortTitle = (w.window_title || "").slice(0, 56);
+        opt.textContent = `${w.process_name} — ${shortTitle}`;
+        els.openWindowsSelect.appendChild(opt);
+      }
+    }
+
+    function renderRulesTable(rules) {
+      rulesCache = Array.isArray(rules) ? rules : [];
+      if (!els.rulesBody) return;
+      els.rulesBody.innerHTML = "";
+      if (rulesCache.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.className = "muted";
+        td.textContent = "Sin reglas configuradas.";
+        tr.appendChild(td);
+        els.rulesBody.appendChild(tr);
+        return;
+      }
+
+      for (const rule of rulesCache) {
+        const tr = document.createElement("tr");
+
+        const tdName = document.createElement("td");
+        const strong = document.createElement("strong");
+        strong.textContent = rule.name;
+        const meta = document.createElement("div");
+        meta.className = "mono muted";
+        meta.textContent = `${rule.process_match || "*"}${rule.title_contains ? ` · "${rule.title_contains}"` : ""}`;
+        tdName.append(strong, meta);
+
+        const tdSpec = document.createElement("td");
+        tdSpec.className = "mono";
+        const zoneCount = Object.keys(rule.zone_colors || {}).length;
+        const modeTxt = rule.lighting_mode === "preset" ? `PRESET:${rule.preset_id}` : `ZONAS(${zoneCount})`;
+        tdSpec.textContent = `P${rule.priority} · ${modeTxt}${rule.brightness_mode ? ` · ${rule.brightness_mode}` : ""}`;
+
+        const tdState = document.createElement("td");
+        const badge = document.createElement("span");
+        const isCurrent = rule.id === activeRuleId;
+        badge.className = "badge-status " + (isCurrent ? "is-solid" : "is-muted");
+        badge.textContent = isCurrent ? "[APLICADA]" : rule.enabled ? "[LISTA]" : "[PAUSA]";
+        tdState.appendChild(badge);
+
+        const tdActions = document.createElement("td");
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.className = "btn btn-sm";
+        btnEdit.textContent = "EDITAR";
+        btnEdit.addEventListener("click", () => loadRuleIntoForm(rule));
+
+        const btnTest = document.createElement("button");
+        btnTest.type = "button";
+        btnTest.className = "btn btn-sm";
+        btnTest.textContent = "RAM";
+        btnTest.addEventListener("click", () => testRulePayload({ id: rule.id }));
+
+        const btnToggle = document.createElement("button");
+        btnToggle.type = "button";
+        btnToggle.className = "btn btn-sm";
+        btnToggle.textContent = rule.enabled ? "PAUSAR" : "ACTIVAR";
+        btnToggle.addEventListener("click", async () => {
+          const updated = Object.assign({}, rule, { enabled: !rule.enabled });
+          await saveRulePayload(updated);
+        });
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "btn btn-sm";
+        btnDel.textContent = "BORRAR";
+        btnDel.addEventListener("click", async () => {
+          try {
+            const res = await apiFetch("/api/profiles/delete", { method: "POST", body: { id: rule.id } }, "ruleDel");
+            applyProfilesSnapshot(res);
+            if (els.actionNotice) els.actionNotice.textContent = `[ELIMINADA] ${rule.id}`;
+          } catch (err) {
+            if (err.name !== "AbortError" && els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+          }
+        });
+
+        tdActions.append(btnEdit, " ", btnTest, " ", btnToggle, " ", btnDel);
+        tr.append(tdName, tdSpec, tdState, tdActions);
+        els.rulesBody.appendChild(tr);
+      }
+    }
+
+    function applyProfilesSnapshot(data) {
+      if (!data) return;
+      if (els.autoProfileCheck && typeof data.auto_enabled === "boolean") {
+        els.autoProfileCheck.checked = data.auto_enabled;
+      }
+      if (data.presets) populatePresets(data.presets);
+      if (Array.isArray(data.open_windows)) populateOpenWindows(data.open_windows);
+      if (Array.isArray(data.rules)) rulesCache = data.rules;
+      renderWindowBanner(data.current_window || currentWin, data.active_rule_id);
+      renderRulesTable(rulesCache);
+      if (Array.isArray(data.pixels)) {
+        ctrl.shared.pixels = data.pixels;
+        updateKeyboardPixels(els.kbdGrid, data.pixels);
+        ctrl.updateInspector(ctrl.shared.selectedLed);
+      }
+    }
+
+    async function refreshProfiles(includeWindows) {
+      try {
+        const res = await apiFetch(`/api/profiles?windows=${includeWindows ? "1" : "0"}`, null, "profilesGet");
+        applyProfilesSnapshot(res);
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      }
+    }
+
+    async function saveRulePayload(ruleObj) {
+      try {
+        const res = await apiFetch("/api/profiles/rule", { method: "POST", body: ruleObj }, "ruleSave");
+        applyProfilesSnapshot(res);
+        if (els.ruleIdInput && res.saved_rule) els.ruleIdInput.value = res.saved_rule.id;
+        if (els.actionNotice) {
+          els.actionNotice.textContent = `[REGLA GUARDADA] ${res.saved_rule ? res.saved_rule.name : ruleObj.name}`;
+        }
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      }
+    }
+
+    async function testRulePayload(body) {
+      try {
+        const res = await apiFetch("/api/profiles/test", { method: "POST", body }, "ruleTest");
+        applyProfilesSnapshot(res);
+        if (els.actionNotice) {
+          els.actionNotice.textContent = body.clear
+            ? "[CAPA PERFIL LIMPIA EN RAM]"
+            : `[PRUEBA RAM OK] ${res.tx_packets} tramas · 0 EEPROM`;
+        }
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      }
+    }
+
+    const ctrl = createSharedController(els, {
+      onStatus: (status, canControl) => {
+        if (els.btnClearPreview) els.btnClearPreview.disabled = !canControl;
+        if (status.profiles) {
+          if (els.autoProfileCheck && document.activeElement !== els.autoProfileCheck) {
+            els.autoProfileCheck.checked = Boolean(status.profiles.auto_enabled);
+          }
+          renderWindowBanner(status.profiles.current_window || currentWin, status.profiles.active_rule_id);
+        }
+      },
+      onLoaded: async () => {
+        await refreshProfiles(true);
+        if (rulesCache.length > 0 && els.ruleNameInput && !els.ruleNameInput.value) {
+          loadRuleIntoForm(rulesCache[0]);
+        }
+      },
+      onWindowChanged: (data) => {
+        renderWindowBanner(data.window, data.active_rule_id);
+        renderRulesTable(rulesCache);
+      },
+      onProfilesUpdated: (data) => applyProfilesSnapshot(data),
+    });
+
+    if (els.ruleModeSelect) els.ruleModeSelect.addEventListener("change", syncModeVisibility);
+    if (els.autoProfileCheck) {
+      els.autoProfileCheck.addEventListener("change", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/profiles/config",
+            { method: "POST", body: { auto_enabled: els.autoProfileCheck.checked } },
+            "profCfg"
+          );
+          applyProfilesSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = els.autoProfileCheck.checked
+              ? `[AUTO-PERFILES ACTIVO] (${res.tx_packets} tramas)`
+              : "[AUTO-PERFILES EN PAUSA]";
+          }
+        } catch (err) {
+          if (err.name !== "AbortError" && els.actionNotice) {
+            els.actionNotice.textContent = `[ERROR] ${err.message}`;
+          }
+        }
+      });
+    }
+    if (els.btnCaptureActive) {
+      els.btnCaptureActive.addEventListener("click", async () => {
+        await refreshProfiles(false);
+        if (currentWin && currentWin.process_name && els.ruleProcessInput) {
+          els.ruleProcessInput.value = currentWin.process_name;
+          if (els.ruleNameInput && !els.ruleNameInput.value.trim()) {
+            els.ruleNameInput.value = currentWin.process_name.replace(/\.exe$/i, "").toUpperCase();
+          }
+        }
+      });
+    }
+    if (els.btnCaptureOpenWindow) {
+      els.btnCaptureOpenWindow.addEventListener("click", () => {
+        const proc = els.openWindowsSelect ? els.openWindowsSelect.value : "";
+        if (!proc || !els.ruleProcessInput) return;
+        els.ruleProcessInput.value = proc;
+        if (els.ruleNameInput && !els.ruleNameInput.value.trim()) {
+          els.ruleNameInput.value = proc.replace(/\.exe$/i, "").toUpperCase();
+        }
+      });
+    }
+    if (els.btnRefreshWindows) els.btnRefreshWindows.addEventListener("click", () => refreshProfiles(true));
+    if (els.btnRefresh) els.btnRefresh.addEventListener("click", () => refreshProfiles(true));
+    if (els.btnNewRule) els.btnNewRule.addEventListener("click", resetRuleForm);
+    if (els.btnSaveRule) {
+      els.btnSaveRule.addEventListener("click", async () => {
+        try {
+          await saveRulePayload(readRuleFromForm());
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[AVISO] ${err.message}`;
+        }
+      });
+    }
+    if (els.btnApply) {
+      els.btnApply.addEventListener("click", async () => {
+        try {
+          const rule = readRuleFromForm();
+          await testRulePayload({ rule, require_device: true });
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[AVISO] ${err.message}`;
+        }
+      });
+    }
+    if (els.btnClearPreview) {
+      els.btnClearPreview.addEventListener("click", () => testRulePayload({ clear: true, require_device: false }));
+    }
+
+    syncModeVisibility();
+    ctrl.loadBase();
+  }
+
   global.CtrlStudio = {
     apiFetch,
     hexToRgba,
@@ -1143,6 +1945,7 @@
     initHubPage,
     initLightingPage,
     initBrightnessPage,
+    initProfilesPage,
   };
 })(window);
 

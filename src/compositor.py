@@ -174,6 +174,64 @@ def built_in_lighting_presets() -> dict[str, dict[str, Any]]:
     }
 
 
+def apply_brightness_and_budget(
+    pixels: Sequence[RgbaPixel],
+    *,
+    brightness_mode: str = "ESTANDAR",
+    max_power_budget_pct: int = 75,
+    master_gain: float = 1.0,
+) -> tuple[list[RgbaPixel], PowerBudgetReport]:
+    """Aplica tope PWM, ganancia maestra y presupuesto USB a un frame de 119 LEDs."""
+    mode = str(brightness_mode).strip().upper()
+    if mode not in {"ESTANDAR", "BOOST"}:
+        raise ValueError(f"brightness_mode invalido: {brightness_mode}")
+    budget = int(max_power_budget_pct)
+    if not 10 <= budget <= 100:
+        raise ValueError(f"max_power_budget_pct fuera de rango [10..100]: {budget}")
+    gain = float(master_gain)
+    if not 0.0 <= gain <= 1.0:
+        raise ValueError(f"master_gain fuera de rango [0.0..1.0]: {gain}")
+
+    gained: list[RgbaPixel] = []
+    channel_cap = 255 if mode == "BOOST" else RGB_MATRIX_MAX_VAL
+    for px in pixels:
+        if px.a == 0:
+            gained.append(px)
+            continue
+        r = min(channel_cap, int(round(px.r * gain)))
+        g = min(channel_cap, int(round(px.g * gain)))
+        b = min(channel_cap, int(round(px.b * gain)))
+        gained.append(RgbaPixel(r=r, g=g, b=b, a=px.a))
+
+    raw_ratio = compute_frame_power_ratio(gained)
+    scaled, scale_factor = scale_pixels_for_budget(gained, budget)
+    final_ratio = compute_frame_power_ratio(scaled)
+
+    active_count = sum(1 for px in scaled if px.a > 0 and (px.r > 0 or px.g > 0 or px.b > 0))
+    boosted_count = sum(
+        1
+        for px in scaled
+        if px.a > 0 and max(px.r, px.g, px.b) > RGB_MATRIX_MAX_VAL
+    )
+    max_pwm = max((max(px.r, px.g, px.b) for px in scaled if px.a > 0), default=0)
+    estimated_ma = 80.0 + (final_ratio * 760.0)
+
+    report = PowerBudgetReport(
+        brightness_mode=mode,
+        max_power_budget_pct=budget,
+        master_gain=gain,
+        raw_power_pct=raw_ratio * 100.0,
+        final_power_pct=final_ratio * 100.0,
+        scale_factor=scale_factor,
+        budget_clamped=scale_factor < 0.9999,
+        max_channel_pwm=max_pwm,
+        active_led_count=active_count,
+        boosted_led_count=boosted_count,
+        estimated_ma=estimated_ma,
+    )
+    return scaled, report
+
+
 @dataclass
 class FrameCompositor:
     """Compositor determinista de capas RGBA + pipeline de brillo y energia USB."""
@@ -257,6 +315,13 @@ class FrameCompositor:
                 pixels=list(cur.pixels),
             )
 
+    def remove_layer(self, name: str) -> bool:
+        """Elimina una capa logica personalizada (protege 'base')."""
+        if name == "base" or name not in self.layers:
+            return False
+        del self.layers[name]
+        return True
+
     def compose(self) -> tuple[list[RgbaPixel], PowerBudgetReport]:
         """Fusiona capas activas, aplica ganancia/modo de brillo y guardia USB."""
         merged = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
@@ -267,46 +332,12 @@ class FrameCompositor:
             for idx, px in enumerate(layer.pixels):
                 merged[idx] = blend_rgba(merged[idx], px)
 
-        # Aplica ganancia maestra sin alterar canales alpha=0 (transparente).
-        gained: list[RgbaPixel] = []
-        channel_cap = 255 if self.brightness_mode == "BOOST" else RGB_MATRIX_MAX_VAL
-        for px in merged:
-            if px.a == 0:
-                gained.append(px)
-                continue
-            r = min(channel_cap, int(round(px.r * self.master_gain)))
-            g = min(channel_cap, int(round(px.g * self.master_gain)))
-            b = min(channel_cap, int(round(px.b * self.master_gain)))
-            gained.append(RgbaPixel(r=r, g=g, b=b, a=px.a))
-
-        raw_ratio = compute_frame_power_ratio(gained)
-        scaled, scale_factor = scale_pixels_for_budget(gained, self.max_power_budget_pct)
-        final_ratio = compute_frame_power_ratio(scaled)
-
-        active_count = sum(1 for px in scaled if px.a > 0 and (px.r > 0 or px.g > 0 or px.b > 0))
-        boosted_count = sum(
-            1
-            for px in scaled
-            if px.a > 0 and max(px.r, px.g, px.b) > RGB_MATRIX_MAX_VAL
-        )
-        max_pwm = max((max(px.r, px.g, px.b) for px in scaled if px.a > 0), default=0)
-        # Estimacion conservadora: ~80 mA base MCU + hasta ~760 mA matriz 119 LEDs a blanco 255 PWM.
-        estimated_ma = 80.0 + (final_ratio * 760.0)
-
-        report = PowerBudgetReport(
+        return apply_brightness_and_budget(
+            merged,
             brightness_mode=self.brightness_mode,
             max_power_budget_pct=self.max_power_budget_pct,
             master_gain=self.master_gain,
-            raw_power_pct=raw_ratio * 100.0,
-            final_power_pct=final_ratio * 100.0,
-            scale_factor=scale_factor,
-            budget_clamped=scale_factor < 0.9999,
-            max_channel_pwm=max_pwm,
-            active_led_count=active_count,
-            boosted_led_count=boosted_count,
-            estimated_ma=estimated_ma,
         )
-        return scaled, report
 
     def describe_layers(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
@@ -317,6 +348,7 @@ class FrameCompositor:
                     "name": layer.name,
                     "priority": layer.priority,
                     "enabled": layer.enabled,
+                    "custom": layer.name not in DEFAULT_LAYER_PRIORITIES,
                     "non_transparent_leds": lit,
                 }
             )
@@ -422,3 +454,4 @@ def load_lighting_preset(
         "master_gain": raw.get("master_gain"),
         "pixels": pixels,
     }
+

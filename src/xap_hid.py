@@ -12,7 +12,7 @@ import random
 import struct
 import threading
 import time
-from typing import Iterable, Protocol, Sequence
+from typing import Any, Iterable, Protocol, Sequence
 import zlib
 
 from src.config import (
@@ -278,6 +278,95 @@ def validate_led_index(led_index: int) -> int:
     if not 0 <= led_index < LED_COUNT:
         raise ValueError(f"Indice LED fuera de rango [0..{LED_COUNT - 1}]: {led_index}")
     return led_index
+
+
+HARDWARE_LAYER_NAMES: dict[int, str] = {
+    0: "BASE (L0)",
+    1: "FUNCTION Fn (L1)",
+    2: "Fn + LCtrl (L2)",
+    3: "PERSONALIZADA (L3)",
+    4: "PERSONALIZADA (L4)",
+    5: "PERSONALIZADA (L5)",
+    6: "PERSONALIZADA (L6)",
+    7: "PERSONALIZADA (L7)",
+}
+
+_QMK_KEYCODE_NAMES: dict[int, str] = {
+    0x0000: "NO",
+    0x0001: "TRNS",
+    0x00A5: "PWR",
+    0x00A6: "SLEP",
+    0x00A7: "WAKE",
+    0x00A8: "MUTE",
+    0x00A9: "VOLU",
+    0x00AA: "VOLD",
+    0x00AB: "MNXT",
+    0x00AC: "MPRV",
+    0x00AD: "MSTP",
+    0x00AE: "MPLY",
+    0x7013: "NK_TOGG",
+    0x7820: "RGB_TOG",
+    0x7821: "RGB_MOD",
+    0x7822: "RGB_RMOD",
+    0x7823: "RGB_HUI",
+    0x7824: "RGB_HUD",
+    0x7825: "RGB_SAI",
+    0x7826: "RGB_SAD",
+    0x7827: "RGB_VAI",
+    0x7828: "RGB_VAD",
+    0x7829: "RGB_SPI",
+    0x782A: "RGB_SPD",
+    0x782B: "RGB_M_P",
+    0x782C: "RGB_M_B",
+    0x782D: "RGB_M_R",
+    0x782E: "RGB_M_SW",
+    0x782F: "RGB_M_SN",
+    0x7830: "RGB_M_K",
+    0x7831: "RGB_M_X",
+    0x7832: "RGB_M_G",
+    0x7C00: "QK_BOOT",
+    0x7C01: "QK_RBT",
+    0x7C03: "QK_CLR_EE",
+    0x7E00: "RO_TOGG",
+    0x7E01: "SD_TOGG",
+    0x7E40: "DROP_0",
+    0x7E41: "DROP_1",
+    0x7E42: "DROP_2",
+    0x7E43: "DROP_3",
+}
+
+_QMK_LAYER_OPS: tuple[tuple[int, int, str], ...] = (
+    (0x5200, 0x521F, "TO"),
+    (0x5220, 0x523F, "MO"),
+    (0x5240, 0x525F, "DF"),
+    (0x5260, 0x527F, "TG"),
+    (0x5280, 0x529F, "OSL"),
+    (0x52A0, 0x52BF, "TT"),
+)
+
+
+def format_qmk_keycode(code: int) -> str:
+    """Convierte un keycode uint16 de QMK 0.25.x en etiqueta legible compacta."""
+    kc = int(code) & 0xFFFF
+    if kc in _QMK_KEYCODE_NAMES:
+        return _QMK_KEYCODE_NAMES[kc]
+    for lo, hi, prefix in _QMK_LAYER_OPS:
+        if lo <= kc <= hi:
+            return f"{prefix}({kc & 0x1F})"
+    if 0x0004 <= kc <= 0x001D:
+        return f"KC_{chr(65 + kc - 0x0004)}"
+    if 0x001E <= kc <= 0x0026:
+        return f"KC_{kc - 0x001E + 1}"
+    if kc == 0x0027:
+        return "KC_0"
+    if 0x003A <= kc <= 0x0045:
+        return f"F{kc - 0x0039}"
+    if 0x00E0 <= kc <= 0x00E7:
+        mods = ("LCTL", "LSFT", "LALT", "LGUI", "RCTL", "RSFT", "RALT", "RGUI")
+        return mods[kc - 0x00E0]
+    if 0x7000 <= kc <= 0x70FF:
+        return f"MAGIC_0x{kc:04X}"
+    return f"KC_0x{kc:04X}"
 
 
 def format_qmk_version(raw: bytes) -> str:
@@ -858,6 +947,25 @@ class CtrlV2XapClient:
             (XapSubsystem.KEYMAP, 0x03), bytes((layer, row, col)), min_len=2
         )
         return struct.unpack_from("<H", raw, 0)[0]
+
+    def get_layer_keymap_entries(self, layer: int) -> list[dict[str, Any]]:
+        """Lee los keycodes asignados a las 87 teclas fisicas de una capa QMK."""
+        validate_layer(layer)
+        entries: list[dict[str, Any]] = []
+        for led, label, *_geom, (row, col) in TKL_KEY_GEOMETRY:
+            kc = self.get_keycode(layer, row, col)
+            entries.append(
+                {
+                    "led": led,
+                    "label": label,
+                    "matrix": [row, col],
+                    "keycode": kc,
+                    "keycode_hex": f"0x{kc:04x}",
+                    "keycode_name": format_qmk_keycode(kc),
+                    "is_mapped": kc not in (0x0000, 0x0001),
+                }
+            )
+        return entries
 
     # --- RGB Matrix global (RAM por defecto, persist=True para EEPROM) ---
 

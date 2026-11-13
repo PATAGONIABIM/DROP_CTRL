@@ -26,7 +26,7 @@
       <a class="nav-link" href="/">HUB</a>
       <a class="nav-link is-active" href="/lighting.html">ILUMINACION 119</a>
       <a class="nav-link" href="/brightness.html">BRILLO 255 PWM</a>
-      <span class="nav-link is-disabled" title="Disponible en Etapa 4">PERFILES [ETAPA 4]</span>
+      <a class="nav-link" href="/profiles.html">PERFILES</a>
       <span class="nav-link is-disabled" title="Disponible en Etapa 5">ALERTAS [ETAPA 5]</span>
       <span class="nav-link is-disabled" title="Disponible en Etapa 6">WHATSAPP [ETAPA 6]</span>
     </nav>
@@ -53,6 +53,62 @@
         <div class="stat-label">CARGA OVERLAY RAM</div>
         <div id="statPower" class="stat-val">--</div>
         <div id="statPowerSub" class="stat-sub">Presupuesto USB max 75%</div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="layersCardTitle">
+      <div class="card-head">
+        <h2 id="layersCardTitle" class="card-title">CAPAS DEL TECLADO (L0..L7 · RAM) Y STACK COMPOSITOR</h2>
+        <div class="toolbar">
+          <button id="btnScanLayers" type="button" class="btn">LEER CAPAS + TECLAS</button>
+          <button id="btnToggleLayerEnable" type="button" class="btn" disabled>HABILITAR / DESHABILITAR CAPA</button>
+          <button id="btnClearLayer" type="button" class="btn" disabled>LIMPIAR CAPA (A=0)</button>
+        </div>
+      </div>
+      <div class="card-body">
+        <div id="layerStrip" class="layer-strip" role="tablist" aria-label="Selector de capas hardware L0 a L7"></div>
+
+        <div class="toolbar">
+          <div class="field">
+            <label for="addLayerTarget">CAPA DESTINO</label>
+            <select id="addLayerTarget" class="select">
+              <option value="auto">SIGUIENTE LIBRE (L1..L7)</option>
+              <option value="1">L1 · FUNCTION (Fn)</option>
+              <option value="2">L2 · Fn + LCtrl</option>
+              <option value="3">L3 · PERSONALIZADA</option>
+              <option value="4">L4 · PERSONALIZADA</option>
+              <option value="5">L5 · PERSONALIZADA</option>
+              <option value="6">L6 · PERSONALIZADA</option>
+              <option value="7">L7 · PERSONALIZADA</option>
+              <option value="0">L0 · BASE</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="addLayerMode">ACCION AL AGREGAR CAPA</label>
+            <select id="addLayerMode" class="select">
+              <option value="mapped_keys">ILUMINAR TECLAS MAPEADAS (Fn / L*)</option>
+              <option value="clone">CLONAR COLORES DESDE L0 BASE</option>
+              <option value="blank">NUEVA CAPA EN BLANCO (ALPHA 0)</option>
+              <option value="compositor">AGREGAR CAPA LOGICA COMPOSITOR (SOBRE L0)</option>
+            </select>
+          </div>
+          <div id="addCompLayerWrap" class="field is-hidden">
+            <label for="addCompLayerName">NOMBRE CAPA COMPOSITOR</label>
+            <input id="addCompLayerName" class="input" type="text" placeholder="mi_capa_fn">
+          </div>
+          <div class="field">
+            <label for="addLayerColor">COLOR SEMILLA</label>
+            <div class="swatch-wrap">
+              <input id="addLayerColor" class="swatch" type="color" value="#00dcff" aria-label="Color semilla para nueva capa">
+            </div>
+          </div>
+          <button id="btnAddLayer" type="button" class="btn btn-primary" disabled>AGREGAR / PREPARAR CAPA</button>
+        </div>
+
+        <div id="mappedKeysSummary" class="stat-sub mono-break">
+          Selecciona L1 (Fn) u otra capa y pulsa LEER CAPAS + TECLAS para inspeccionar asignaciones QMK.
+        </div>
+        <div id="mappedKeysTags" class="keymap-tags" aria-label="Teclas mapeadas en la capa activa"></div>
       </div>
     </section>
 
@@ -125,6 +181,7 @@
             <button type="button" class="chip" data-select-zone="wasd">WASD</button>
             <button type="button" class="chip" data-select-zone="arrows">FLECHAS</button>
             <button type="button" class="chip" data-select-zone="indicators">INDICADORES</button>
+            <button id="btnSelectMappedKeys" type="button" class="chip">MAPEADAS EN CAPA</button>
             <button type="button" class="chip" data-select-zone="none">NINGUNO</button>
             <span id="actionNotice" class="action-note" aria-live="polite">Click = 1 LED · Ctrl+Click = Multi · Shift+Click = Rango</span>
           </div>
@@ -203,6 +260,54 @@
           </div>
         </section>
 
+        <section class="card" aria-labelledby="rgbLayerCardTitle">
+          <div class="card-head">
+            <h2 id="rgbLayerCardTitle" class="card-title">CAPA QMK RGBLAYER Y COMPOSITOR (RAM)</h2>
+          </div>
+          <div class="card-body">
+            <div class="toolbar">
+              <label class="checkbox-field">
+                <input id="rgbLayerEnable" type="checkbox">
+                RGBLAYER L<span id="rgbLayerIdx">0</span> ACTIVO
+              </label>
+              <div class="field">
+                <label for="rgbLayerMode">MODO LAYER</label>
+                <input id="rgbLayerMode" class="input num-short" type="number" min="0" max="44" value="1">
+              </div>
+              <div class="field">
+                <label for="rgbLayerHue">HUE</label>
+                <input id="rgbLayerHue" class="input num-short" type="number" min="0" max="255" value="0">
+              </div>
+              <div class="field">
+                <label for="rgbLayerSat">SAT</label>
+                <input id="rgbLayerSat" class="input num-short" type="number" min="0" max="255" value="255">
+              </div>
+              <div class="field">
+                <label for="rgbLayerVal">VAL (MAX 191)</label>
+                <input id="rgbLayerVal" class="input num-short" type="number" min="0" max="191" value="159">
+              </div>
+              <button id="btnRgbLayerApply" type="button" class="btn" disabled>APLICAR RGBLAYER RAM</button>
+            </div>
+            <div class="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>CAPA LOGICA (L0)</th>
+                    <th>PRIO</th>
+                    <th>LEDS</th>
+                    <th>ACCION</th>
+                  </tr>
+                </thead>
+                <tbody id="compositorLayersBody">
+                  <tr>
+                    <td colspan="4" class="muted">Cargando pila compositor...</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <section class="card" aria-labelledby="eepromCardTitle">
           <div class="card-head">
             <h2 id="eepromCardTitle" class="card-title">PERSISTENCIA EEPROM MANUAL (CONFIRMACION DOBLE)</h2>
@@ -256,3 +361,4 @@
   </script>
 </body>
 </html>
+

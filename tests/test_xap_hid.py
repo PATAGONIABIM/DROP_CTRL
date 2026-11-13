@@ -21,6 +21,7 @@ from src.xap_hid import (  # noqa: E402
     OVERLAY_MAX_LEDS_PER_PACKET,
     OVERLAY_SET_MULTI_BYTES,
     RGB_MATRIX_MAX_VAL,
+    TKL_KEY_GEOMETRY,
     UNDERGLOW_LED_COUNT,
     CtrlV2XapClient,
     KeyboardRoute,
@@ -61,6 +62,23 @@ class FakeXapTransport:
             layer: RgbLayerConfig(layer=layer, enable=False, mode=1, hue=0, sat=255, val=191)
             for layer in range(OVERLAY_LAYER_COUNT)
         }
+        self.keycodes: dict[tuple[int, int, int], int] = {}
+        for idx, (_led, label, *_geom, (row, col)) in enumerate(TKL_KEY_GEOMETRY):
+            self.keycodes[(0, row, col)] = 0x0004 + (idx % 26)
+        self.keycodes[(0, 5, 5)] = 0x5221  # FN -> MO(1)
+        for row, col, kc in (
+            (6, 5, 0x00A8),  # PRTSC -> MUTE
+            (7, 6, 0x00AE),  # INS -> MPLY
+            (7, 7, 0x00AD),  # HOME -> MSTP
+            (9, 7, 0x00A9),  # PGUP -> VOLU
+            (2, 1, 0x7820),  # Q -> RGB_TOG
+            (2, 2, 0x7827),  # W -> RGB_VAI
+            (3, 1, 0x7821),  # A -> RGB_MOD
+            (5, 0, 0x5222),  # LCTL -> MO(2)
+            (5, 3, 0x7C03),  # SPC -> QK_CLR_EE
+        ):
+            self.keycodes[(1, row, col)] = kc
+        self.keycodes[(2, 7, 5)] = 0x7C00  # BSPC -> QK_BOOT
         self.fail_next_route: tuple[tuple[int, ...], int] | None = None
         self.truncate_next = False
 
@@ -94,6 +112,13 @@ class FakeXapTransport:
             return XapStatus.SUCCESS, bytes((0x17, 0x00, 0x25, 0x00))
         if route_key == (XapSubsystem.KEYMAP, 0x02):
             return XapStatus.SUCCESS, bytes((OVERLAY_LAYER_COUNT,))
+
+        if route_key == (XapSubsystem.KEYMAP, 0x03):
+            if len(data) < 3:
+                return XapStatus.FAILED, b""
+            lyr, row, col = data[0], data[1], data[2]
+            kc = self.keycodes.get((lyr, row, col), 0x0001 if lyr > 0 else 0x0000)
+            return XapStatus.SUCCESS, struct.pack("<H", kc)
 
         if route_key == (XapSubsystem.KEYBOARD, KeyboardRoute.CAPABILITIES):
             return XapStatus.SUCCESS, struct.pack("<I", self.capabilities)

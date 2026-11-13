@@ -21,11 +21,22 @@ from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from src.compositor import (
+    DEFAULT_LAYER_PRIORITIES,
     PROFILES_DIR,
     FrameCompositor,
+    apply_brightness_and_budget,
     list_lighting_presets,
     load_lighting_preset,
     save_lighting_preset,
+)
+from src.monitors.window_monitor import (
+    ForegroundWindowInfo,
+    WindowMonitor,
+    WindowRule,
+    enumerate_open_windows_win32,
+    load_window_profiles_store,
+    save_window_profiles_store,
+    select_matching_rule,
 )
 from src.config import (
     PROJECT_ROOT,
@@ -34,13 +45,16 @@ from src.config import (
     parse_env_file,
 )
 from src.xap_hid import (
+    HARDWARE_LAYER_NAMES,
     KEY_LED_COUNT,
     LED_COUNT,
     LED_REGIONS,
+    OVERLAY_LAYER_COUNT,
     RGB_MATRIX_MAX_VAL,
     UNDERGLOW_LED_COUNT,
     CtrlV2XapClient,
     OverlaySnapshot,
+    RgbLayerConfig,
     RgbMatrixConfig,
     RgbaPixel,
     XapDeviceNotFoundError,
@@ -250,6 +264,8 @@ class BridgeState:
         client_factory: Callable[[], CtrlV2XapClient] | None = None,
         interface_probe: Callable[[int, int, int, int], dict | None] | None = None,
         all_interfaces_probe: Callable[[int], list[dict]] | None = None,
+        foreground_provider: Callable[[], ForegroundWindowInfo | None] | None = None,
+        open_windows_provider: Callable[[int], list[dict[str, Any]]] | None = None,
         web_dir: Path | None = None,
         profiles_dir: Path | None = None,
         bus: EventBus | None = None,
@@ -267,6 +283,7 @@ class BridgeState:
         )
         self._interface_probe = interface_probe or find_drop_xap_interface
         self._all_interfaces_probe = all_interfaces_probe or enumerate_drop_hid_interfaces
+        self._open_windows_provider = open_windows_provider or enumerate_open_windows_win32
         self._client: CtrlV2XapClient | None = None
         self._layout = get_physical_layout()
 
@@ -278,11 +295,28 @@ class BridgeState:
         self._max_power_budget_pct = self.config.max_power_budget_pct
         self._active_layer = 0
         self._overlay_cache: dict[int, list[RgbaPixel]] = {
-            0: [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            l: [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            for l in range(OVERLAY_LAYER_COUNT)
         }
+        self._overlay_layer_enables: dict[int, bool] = {
+            l: False for l in range(OVERLAY_LAYER_COUNT)
+        }
+        self._rgb_layers_cache: dict[int, RgbLayerConfig] = {}
+        self._keymap_cache: dict[int, list[dict[str, Any]]] = {}
         self._overlay_synced_layers: set[int] = set()
         self._pre_edit_snapshot: OverlaySnapshot | None = None
         self._logs: deque[dict[str, str]] = deque(maxlen=200)
+
+        profile_cfg, initial_rules = load_window_profiles_store(self.profiles_dir)
+        self._window_auto_enabled: bool = bool(profile_cfg.get("auto_enabled", False))
+        self._window_rules: list[WindowRule] = list(initial_rules)
+        self._active_rule_id: str | None = None
+        self._current_window: ForegroundWindowInfo | None = None
+        self._window_monitor = WindowMonitor(
+            self._on_window_changed,
+            foreground_provider=foreground_provider,
+            poll_interval_s=0.35,
+        )
 
         self._last_connected: bool | None = None
         self._last_bootloader: bool | None = None
@@ -294,7 +328,14 @@ class BridgeState:
             f"Puente HTTP/SSE inicializado en http://{self.config.host}:{self.config.port}",
         )
 
+    def start_window_monitor(self) -> None:
+        self._window_monitor.start()
+
+    def stop_window_monitor(self) -> None:
+        self._window_monitor.stop()
+
     def close(self) -> None:
+        self.stop_window_monitor()
         with self._lock:
             self._drop_client()
 
@@ -306,6 +347,8 @@ class BridgeState:
                 pass
             self._client = None
         self._overlay_synced_layers.clear()
+        self._rgb_layers_cache.clear()
+        self._keymap_cache.clear()
 
     def append_log(self, level: str, source: str, message: str) -> dict[str, str]:
         entry = {
@@ -348,6 +391,15 @@ class BridgeState:
 
         return dict(KEY_LED_INDEX)
 
+    def _profiles_summary(self) -> dict[str, Any]:
+        return {
+            "auto_enabled": self._window_auto_enabled,
+            "active_rule_id": self._active_rule_id,
+            "rule_count": len(self._window_rules),
+            "monitor_running": self._window_monitor.is_running,
+            "current_window": self._current_window.to_dict() if self._current_window else None,
+        }
+
     def _build_disconnected_status(self, bootloader_present: bool) -> dict[str, Any]:
         max_pwm = 255 if self._brightness_mode == "BOOST" else RGB_MATRIX_MAX_VAL
         pixels = self._overlay_cache.get(self._active_layer, [])
@@ -378,6 +430,7 @@ class BridgeState:
                 "estimated_power_pct": est_power,
                 "power_report": self.compositor.compose()[1].to_dict(),
             },
+            "profiles": self._profiles_summary(),
             "hardware": {
                 "led_count": LED_COUNT,
                 "key_count": KEY_LED_COUNT,
@@ -413,12 +466,16 @@ class BridgeState:
                 )
                 rgbm = client.get_rgb_matrix_config()
 
-                if ov_supported and (sync_pixels or self._active_layer not in self._overlay_synced_layers):
-                    synced = client.get_all_rgb_overlay_leds(self._active_layer)
-                    self._overlay_cache[self._active_layer] = synced
-                    self._overlay_synced_layers.add(self._active_layer)
-                    if all(px.a == 0 for px in self.compositor.get_layer_pixels("base")):
-                        self.compositor.set_layer_pixels("base", synced, enabled=True)
+                if ov_supported:
+                    self._overlay_layer_enables[self._active_layer] = layer_en
+                    if sync_pixels or self._active_layer not in self._overlay_synced_layers:
+                        synced = client.get_all_rgb_overlay_leds(self._active_layer)
+                        self._overlay_cache[self._active_layer] = synced
+                        self._overlay_synced_layers.add(self._active_layer)
+                        if self._active_layer == 0 and all(
+                            px.a == 0 for px in self.compositor.get_layer_pixels("base")
+                        ):
+                            self.compositor.set_layer_pixels("base", synced, enabled=True)
 
                 iface_info = None
                 try:
@@ -471,6 +528,7 @@ class BridgeState:
                         "estimated_power_pct": est_power,
                         "power_report": self.compositor.compose()[1].to_dict(),
                     },
+                    "profiles": self._profiles_summary(),
                     "hardware": {
                         "led_count": LED_COUNT,
                         "key_count": KEY_LED_COUNT,
@@ -524,36 +582,76 @@ class BridgeState:
             snap["modules"] = self.get_modules_status()
             return snap
 
-    def get_overlay_payload(self, layer: int = 0) -> dict[str, Any]:
-        validate_layer(layer)
+    def _capture_snapshot_if_missing(self, client: CtrlV2XapClient, layer: int) -> None:
+        if self._pre_edit_snapshot is None:
+            self._pre_edit_snapshot = client.snapshot_overlay((layer,))
+            return
+        if layer in self._pre_edit_snapshot.pixels_by_layer:
+            return
+        enables = dict(self._pre_edit_snapshot.layer_enables)
+        pixels_by_layer = dict(self._pre_edit_snapshot.pixels_by_layer)
+        enables[layer] = client.get_rgb_overlay_layer_enable(layer)
+        pixels_by_layer[layer] = client.get_all_rgb_overlay_leds(layer)
+        self._pre_edit_snapshot = OverlaySnapshot(
+            overlay_enabled=self._pre_edit_snapshot.overlay_enabled,
+            layer_enables=enables,
+            pixels_by_layer=pixels_by_layer,
+        )
+
+    def _mapped_keys_for_layer(self, layer: int) -> list[dict[str, Any]]:
+        entries = self._keymap_cache.get(layer)
+        if not entries:
+            return []
+        return [
+            {
+                "led": item["led"],
+                "label": item["label"],
+                "keycode_hex": item["keycode_hex"],
+                "keycode_name": item["keycode_name"],
+            }
+            for item in entries
+            if item.get("is_mapped")
+        ]
+
+    def get_overlay_payload(self, layer: int | None = None) -> dict[str, Any]:
+        target_layer = validate_layer(self._active_layer if layer is None else layer)
         with self._lock:
-            status = self.refresh_status(sync_pixels=layer not in self._overlay_synced_layers)
+            status = self.refresh_status(sync_pixels=target_layer not in self._overlay_synced_layers)
             if status["connected"] and status["keyboard"]["rgb_overlay_supported"]:
                 client = self._ensure_client()
-                pixels = client.get_all_rgb_overlay_leds(layer)
+                pixels = client.get_all_rgb_overlay_leds(target_layer)
                 ov_en = client.get_rgb_overlay_enabled()
-                layer_en = client.get_rgb_overlay_layer_enable(layer)
-                self._overlay_cache[layer] = pixels
-                self._overlay_synced_layers.add(layer)
+                layer_en = client.get_rgb_overlay_layer_enable(target_layer)
+                self._overlay_cache[target_layer] = pixels
+                self._overlay_layer_enables[target_layer] = layer_en
+                self._overlay_synced_layers.add(target_layer)
+                if target_layer not in self._rgb_layers_cache:
+                    self._rgb_layers_cache[target_layer] = client.get_rgb_layer(target_layer)
             else:
                 pixels = self._overlay_cache.get(
-                    layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+                    target_layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
                 )
                 ov_en = False
-                layer_en = False
+                layer_en = self._overlay_layer_enables.get(target_layer, False)
 
+            rl = self._rgb_layers_cache.get(target_layer)
             return {
-                "layer": layer,
+                "layer": target_layer,
+                "active_layer": self._active_layer,
+                "layer_name": HARDWARE_LAYER_NAMES.get(target_layer, f"CAPA L{target_layer}"),
                 "connected": status["connected"],
                 "overlay_enabled": ov_en,
                 "layer_enable": layer_en,
                 "estimated_power_pct": round(compute_frame_power_ratio(pixels) * 100.0, 1),
                 "pixels": [[px.r, px.g, px.b, px.a] for px in pixels],
+                "mapped_keys": self._mapped_keys_for_layer(target_layer),
+                "keymap_scanned": target_layer in self._keymap_cache,
+                "rgb_layer": asdict(rl) if rl is not None else None,
             }
 
     def apply_overlay(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Aplica cambios RGBA en RAM por lotes de 57 B respetando presupuesto USB."""
-        layer = validate_layer(int(payload.get("layer", 0)))
+        layer = validate_layer(int(payload.get("layer", self._active_layer)))
         mode = str(payload.get("brightness_mode", self._brightness_mode)).upper()
         if mode not in {"ESTANDAR", "BOOST"}:
             raise ValueError(f"brightness_mode invalido: {mode}")
@@ -568,8 +666,7 @@ class BridgeState:
             if not client.supports_rgb_overlay():
                 raise XapHidError("El firmware conectado no soporta RGBOverlay (requiere 1.1.0).")
 
-            if self._pre_edit_snapshot is None:
-                self._pre_edit_snapshot = client.snapshot_overlay((layer,))
+            self._capture_snapshot_if_missing(client, layer)
 
             current = self._overlay_cache.get(layer)
             if current is None or layer not in self._overlay_synced_layers:
@@ -617,13 +714,23 @@ class BridgeState:
                     base=base,
                 )
 
+            gain_val = float(payload["master_gain"]) if "master_gain" in payload else None
             self.compositor.set_brightness_controls(
                 brightness_mode=mode,
                 max_power_budget_pct=budget_pct,
-                master_gain=float(payload["master_gain"]) if "master_gain" in payload else None,
+                master_gain=gain_val,
             )
-            self.compositor.set_layer_pixels("base", target, enabled=True)
-            scaled, report = self.compositor.compose()
+            if layer == 0:
+                self.compositor.set_layer_pixels("base", target, enabled=True)
+                scaled, report = self.compositor.compose()
+            else:
+                scaled, report = apply_brightness_and_budget(
+                    target,
+                    brightness_mode=self.compositor.brightness_mode,
+                    max_power_budget_pct=self.compositor.max_power_budget_pct,
+                    master_gain=self.compositor.master_gain,
+                )
+
             tx_packets = client.set_overlay_frame(
                 layer,
                 scaled,
@@ -635,11 +742,14 @@ class BridgeState:
             self._brightness_mode = mode
             self._max_power_budget_pct = budget_pct
             self._overlay_cache[layer] = scaled
+            if auto_enable:
+                self._overlay_layer_enables[layer] = True
 
             est_power = round(report.final_power_pct, 1)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             overlay_payload = {
                 "layer": layer,
+                "layer_name": HARDWARE_LAYER_NAMES.get(layer, f"CAPA L{layer}"),
                 "tx_packets": tx_packets,
                 "brightness_mode": mode,
                 "scale_factor": round(report.scale_factor, 4),
@@ -648,6 +758,7 @@ class BridgeState:
                 "overlay_enabled": status["keyboard"]["rgb_overlay_enabled"],
                 "layer_enable": status["keyboard"]["active_layer_overlay_enabled"],
                 "pixels": [[px.r, px.g, px.b, px.a] for px in scaled],
+                "mapped_keys": self._mapped_keys_for_layer(layer),
             }
             self.bus.publish("overlay_updated", overlay_payload)
             self.append_log(
@@ -667,10 +778,10 @@ class BridgeState:
             client = self._ensure_client()
             if self._pre_edit_snapshot is not None and not clear_pixels:
                 client.restore_overlay(self._pre_edit_snapshot)
-                restored_pixels = self._pre_edit_snapshot.pixels_by_layer.get(
-                    layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
-                )
-                self._overlay_cache[layer] = list(restored_pixels)
+                for snap_lyr, snap_px in self._pre_edit_snapshot.pixels_by_layer.items():
+                    self._overlay_cache[snap_lyr] = list(snap_px)
+                for snap_lyr, snap_en in self._pre_edit_snapshot.layer_enables.items():
+                    self._overlay_layer_enables[snap_lyr] = snap_en
                 self._pre_edit_snapshot = None
                 action = "restored_snapshot"
             else:
@@ -678,9 +789,18 @@ class BridgeState:
                     client.clear_rgb_overlay_layer(layer)
                     self._overlay_cache[layer] = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
                 client.set_rgb_overlay_layer_enable(layer, False)
+                self._overlay_layer_enables[layer] = False
                 action = "layer_disabled"
 
-            self.compositor.set_layer_pixels("base", self._overlay_cache[layer], enabled=True)
+            self._window_auto_enabled = False
+            self._active_rule_id = None
+            self.compositor.set_layer_pixels(
+                "app_profile",
+                [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+                priority=200,
+                enabled=False,
+            )
+            self.compositor.set_layer_pixels("base", self._overlay_cache[0], enabled=True)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             pixels = self._overlay_cache.get(
                 layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
@@ -693,6 +813,7 @@ class BridgeState:
                 "pixels": [[px.r, px.g, px.b, px.a] for px in pixels],
             }
             self.bus.publish("overlay_stopped", result)
+            self.bus.publish("profiles_updated", self.get_profiles_payload(include_open_windows=False))
             self.append_log("INFO", "OVERLAY", f"Overlay detenido en RAM ({action}, capa={layer})")
             return result
 
@@ -752,29 +873,45 @@ class BridgeState:
             self._max_power_budget_pct = self.compositor.max_power_budget_pct
 
             composed, report = self.compositor.compose()
+            target_layer = self._active_layer
+            out_pixels = composed
+            if target_layer > 0:
+                base_layer_px = self._overlay_cache.get(
+                    target_layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+                )
+                out_pixels, report = apply_brightness_and_budget(
+                    base_layer_px,
+                    brightness_mode=self.compositor.brightness_mode,
+                    max_power_budget_pct=self.compositor.max_power_budget_pct,
+                    master_gain=self.compositor.master_gain,
+                )
+
             tx_packets = 0
             if apply_now and self._last_connected:
                 client = self._ensure_client()
                 if client.supports_rgb_overlay():
-                    layer_active = client.get_rgb_overlay_layer_enable(self._active_layer)
-                    has_lit = any(px.a > 0 for px in self.compositor.get_layer_pixels("base"))
+                    layer_active = client.get_rgb_overlay_layer_enable(target_layer)
+                    has_lit = any(px.a > 0 for px in out_pixels)
                     if layer_active or auto_enable or has_lit:
-                        if self._pre_edit_snapshot is None and (layer_active or auto_enable):
-                            self._pre_edit_snapshot = client.snapshot_overlay((self._active_layer,))
-                        current = self._overlay_cache.get(self._active_layer)
+                        if layer_active or auto_enable:
+                            self._capture_snapshot_if_missing(client, target_layer)
+                        current = self._overlay_cache.get(target_layer)
                         tx_packets = client.set_overlay_frame(
-                            self._active_layer,
-                            composed,
+                            target_layer,
+                            out_pixels,
                             previous=current,
                             auto_enable=layer_active or auto_enable,
                         )
-                        self._overlay_cache[self._active_layer] = composed
+                        self._overlay_cache[target_layer] = out_pixels
+                        if layer_active or auto_enable:
+                            self._overlay_layer_enables[target_layer] = True
 
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             result = {
+                "layer": target_layer,
                 "tx_packets": tx_packets,
                 "power_report": report.to_dict(),
-                "pixels": [[px.r, px.g, px.b, px.a] for px in composed],
+                "pixels": [[px.r, px.g, px.b, px.a] for px in out_pixels],
                 "lighting": status["lighting"],
             }
             self.bus.publish("overlay_updated", result)
@@ -799,6 +936,10 @@ class BridgeState:
                 if not isinstance(raw_pixels, list) or len(raw_pixels) != LED_COUNT:
                     raise ValueError(f"pixels debe tener {LED_COUNT} elementos")
                 pixels = [parse_color_input(item) for item in raw_pixels]
+            elif self._active_layer > 0:
+                pixels = self._overlay_cache.get(
+                    self._active_layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+                )
             else:
                 pixels = self.compositor.get_layer_pixels("base")
 
@@ -850,6 +991,9 @@ class BridgeState:
             if payload.get("persist_matrix") is True:
                 cfg = client.get_rgb_matrix_config()
                 client.set_rgb_matrix_config(cfg, persist=True)
+            if payload.get("persist_rgb_layers") is True:
+                last_cfg = client.get_rgb_layer(OVERLAY_LAYER_COUNT - 1)
+                client.set_rgb_layer(last_cfg, persist=True)
             self.append_log(
                 "WARN",
                 "EEPROM",
@@ -860,6 +1004,663 @@ class BridgeState:
                 "bytes_written": 3817,
                 "timestamp_utc": utc_now_iso(),
             }
+
+    def get_layers_payload(
+        self,
+        *,
+        scan_keymap: bool = False,
+        include_pixels: bool = False,
+    ) -> dict[str, Any]:
+        """Lee estado de todas las capas hardware L0..L7 (RGBOverlay, RGBLayer y Keymap) y compositor."""
+        with self._lock:
+            status = self.refresh_status(sync_pixels=False)
+            connected = bool(status["connected"])
+            ov_supported = bool(status["keyboard"]["rgb_overlay_supported"])
+            ov_enabled = bool(status["keyboard"]["rgb_overlay_enabled"])
+            layer_count = OVERLAY_LAYER_COUNT
+
+            if connected and ov_supported:
+                client = self._ensure_client()
+                try:
+                    layer_count = min(OVERLAY_LAYER_COUNT, max(1, client.get_layer_count()))
+                except (XapHidError, OSError):
+                    layer_count = OVERLAY_LAYER_COUNT
+
+                for lyr in range(OVERLAY_LAYER_COUNT):
+                    self._overlay_layer_enables[lyr] = client.get_rgb_overlay_layer_enable(lyr)
+                    if lyr not in self._overlay_synced_layers or lyr == self._active_layer or include_pixels:
+                        self._overlay_cache[lyr] = client.get_all_rgb_overlay_leds(lyr)
+                        self._overlay_synced_layers.add(lyr)
+                    elif scan_keymap:
+                        self._overlay_cache[lyr] = client.get_all_rgb_overlay_leds(lyr)
+                        self._overlay_synced_layers.add(lyr)
+                    self._rgb_layers_cache[lyr] = client.get_rgb_layer(lyr)
+                    if scan_keymap or (lyr in (1, 2) and lyr not in self._keymap_cache):
+                        if lyr < layer_count:
+                            self._keymap_cache[lyr] = client.get_layer_keymap_entries(lyr)
+
+            hw_layers: list[dict[str, Any]] = []
+            for lyr in range(OVERLAY_LAYER_COUNT):
+                pixels = self._overlay_cache.get(
+                    lyr, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+                )
+                rl = self._rgb_layers_cache.get(lyr)
+                mapped = self._keymap_cache.get(lyr)
+                mapped_only = self._mapped_keys_for_layer(lyr) if mapped is not None else []
+                entry: dict[str, Any] = {
+                    "layer": lyr,
+                    "name": HARDWARE_LAYER_NAMES.get(lyr, f"CAPA L{lyr}"),
+                    "overlay_enable": bool(self._overlay_layer_enables.get(lyr, False)),
+                    "lit_count": sum(1 for px in pixels if px.a > 0),
+                    "estimated_power_pct": round(compute_frame_power_ratio(pixels) * 100.0, 1),
+                    "rgb_layer": asdict(rl) if rl is not None else None,
+                    "keymap_scanned": mapped is not None,
+                    "mapped_keys_count": len(mapped_only) if mapped is not None else None,
+                    "mapped_keys": mapped_only,
+                }
+                if include_pixels:
+                    entry["pixels"] = [[px.r, px.g, px.b, px.a] for px in pixels]
+                hw_layers.append(entry)
+
+            return {
+                "connected": connected,
+                "rgb_overlay_supported": ov_supported,
+                "overlay_enabled": ov_enabled,
+                "layer_count": layer_count,
+                "active_layer": self._active_layer,
+                "hardware_layers": hw_layers,
+                "compositor_layers": self.compositor.describe_layers(),
+            }
+
+    def _next_free_hardware_layer(self) -> int:
+        for lyr in range(1, OVERLAY_LAYER_COUNT):
+            if not self._overlay_layer_enables.get(lyr, False) and all(
+                px.a == 0 for px in self._overlay_cache.get(lyr, [])
+            ):
+                return lyr
+        return 1
+
+    def _build_layer_seed_pixels(
+        self,
+        client: CtrlV2XapClient | None,
+        layer: int,
+        strategy: str,
+        payload: dict[str, Any],
+    ) -> list[RgbaPixel]:
+        if strategy == "clone":
+            src = validate_layer(int(payload.get("source_layer", 0)))
+            if client is not None and src not in self._overlay_synced_layers:
+                self._overlay_cache[src] = client.get_all_rgb_overlay_leds(src)
+                self._overlay_synced_layers.add(src)
+            return list(self._overlay_cache.get(src, [RgbaPixel.transparent() for _ in range(LED_COUNT)]))
+
+        if strategy == "mapped_keys":
+            if layer not in self._keymap_cache:
+                if client is None:
+                    raise XapDeviceNotFoundError("Se requiere teclado conectado para leer keymap de la capa.")
+                self._keymap_cache[layer] = client.get_layer_keymap_entries(layer)
+            color = parse_color_input(payload.get("color", [0, 220, 255, 255]))
+            frame = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            for item in self._mapped_keys_for_layer(layer):
+                frame[item["led"]] = color
+            return frame
+
+        if strategy == "fill":
+            color = parse_color_input(payload.get("color", [0, 220, 255, 255]))
+            return [color for _ in range(LED_COUNT)]
+
+        if strategy == "blank":
+            return [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+
+        raise ValueError(f"Estrategia de capa desconocida: {strategy}")
+
+    def handle_layer_action(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Ejecuta acciones sobre capas hardware L0..L7 y capas logicas del compositor."""
+        action = str(payload.get("action", "")).strip().lower()
+        handlers: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
+            "select": self._layer_act_select,
+            "toggle_overlay_layer": self._layer_act_toggle,
+            "add_overlay_layer": self._layer_act_add,
+            "clear_overlay_layer": self._layer_act_clear,
+            "set_rgb_layer": self._layer_act_set_rgb_layer,
+            "add_compositor_layer": self._layer_act_comp_add,
+            "toggle_compositor_layer": self._layer_act_comp_toggle,
+            "delete_compositor_layer": self._layer_act_comp_delete,
+        }
+        fn = handlers.get(action)
+        if fn is None:
+            raise ValueError(f"Accion de capa desconocida: {action}")
+        return fn(payload)
+
+    def _publish_layers_update(self, scan_keymap: bool = False) -> dict[str, Any]:
+        layers_payload = self.get_layers_payload(scan_keymap=scan_keymap, include_pixels=False)
+        self.bus.publish("layers_updated", layers_payload)
+        return layers_payload
+
+    def _layer_act_select(self, payload: dict[str, Any]) -> dict[str, Any]:
+        layer = validate_layer(int(payload.get("layer", 0)))
+        scan = bool(payload.get("scan_keymap", True))
+        with self._lock:
+            self._active_layer = layer
+            if scan and layer not in self._keymap_cache and self._last_connected is not False:
+                try:
+                    client = self._ensure_client()
+                    self._keymap_cache[layer] = client.get_layer_keymap_entries(layer)
+                except (XapDeviceNotFoundError, XapDisconnectedError, XapHidError, OSError):
+                    pass
+            overlay = self.get_overlay_payload(layer)
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            self.bus.publish("overlay_updated", overlay)
+            self.append_log("INFO", "CAPA", f"Editor enfocado en {overlay['layer_name']}")
+            return {"action": "select", "overlay": overlay, "layers": layers_data}
+
+    def _layer_act_toggle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        layer = validate_layer(int(payload.get("layer", self._active_layer)))
+        enable = bool(payload.get("enable", True))
+        with self._lock:
+            client = self._ensure_client()
+            if not client.supports_rgb_overlay():
+                raise XapHidError("Firmware sin soporte RGBOverlay (requiere 1.1.0).")
+            self._capture_snapshot_if_missing(client, layer)
+            if enable:
+                client.set_rgb_overlay_enabled(True)
+            client.set_rgb_overlay_layer_enable(layer, enable)
+            self._overlay_layer_enables[layer] = enable
+            self.refresh_status(sync_pixels=False, emit_event=True)
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            overlay = self.get_overlay_payload(self._active_layer)
+            self.append_log(
+                "INFO",
+                "CAPA",
+                f"RGBOverlay capa L{layer} {'habilitada' if enable else 'deshabilitada'} en RAM",
+            )
+            return {"action": "toggle_overlay_layer", "layer": layer, "enable": enable, "overlay": overlay, "layers": layers_data}
+
+    def _layer_act_add(self, payload: dict[str, Any]) -> dict[str, Any]:
+        strategy = str(payload.get("strategy", "mapped_keys")).strip().lower()
+        enable = bool(payload.get("enable", True))
+        auto_select = bool(payload.get("auto_select", True))
+        with self._lock:
+            client = self._ensure_client()
+            if not client.supports_rgb_overlay():
+                raise XapHidError("Firmware sin soporte RGBOverlay (requiere 1.1.0).")
+            if "layer" in payload and payload["layer"] is not None:
+                layer = validate_layer(int(payload["layer"]))
+            else:
+                # Sincroniza enables antes de buscar siguiente capa libre L1..L7
+                for lyr in range(1, OVERLAY_LAYER_COUNT):
+                    self._overlay_layer_enables[lyr] = client.get_rgb_overlay_layer_enable(lyr)
+                    if lyr not in self._overlay_synced_layers:
+                        self._overlay_cache[lyr] = client.get_all_rgb_overlay_leds(lyr)
+                        self._overlay_synced_layers.add(lyr)
+                layer = self._next_free_hardware_layer()
+
+            seed = self._build_layer_seed_pixels(client, layer, strategy, payload)
+            prev_active = self._active_layer
+            res = self.apply_overlay(
+                {
+                    "layer": layer,
+                    "pixels": [[px.r, px.g, px.b, px.a] for px in seed],
+                    "brightness_mode": payload.get("brightness_mode", self._brightness_mode),
+                    "auto_enable": enable,
+                }
+            )
+            if not auto_select:
+                self._active_layer = prev_active
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            self.append_log(
+                "INFO",
+                "CAPA",
+                f"Capa L{layer} preparada en RAM ({strategy}, {sum(1 for p in seed if p.a > 0)} LEDs)",
+            )
+            return {"action": "add_overlay_layer", "layer": layer, "overlay": res, "layers": layers_data}
+
+    def _layer_act_clear(self, payload: dict[str, Any]) -> dict[str, Any]:
+        layer = validate_layer(int(payload.get("layer", self._active_layer)))
+        disable = bool(payload.get("disable", False))
+        with self._lock:
+            client = self._ensure_client()
+            if not client.supports_rgb_overlay():
+                raise XapHidError("Firmware sin soporte RGBOverlay (requiere 1.1.0).")
+            self._capture_snapshot_if_missing(client, layer)
+            client.clear_rgb_overlay_layer(layer)
+            blank = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            self._overlay_cache[layer] = blank
+            if layer == 0:
+                self.compositor.set_layer_pixels("base", blank, enabled=True)
+            if disable:
+                client.set_rgb_overlay_layer_enable(layer, False)
+                self._overlay_layer_enables[layer] = False
+            self.refresh_status(sync_pixels=False, emit_event=True)
+            overlay = self.get_overlay_payload(self._active_layer)
+            self.bus.publish("overlay_updated", overlay)
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            self.append_log("INFO", "CAPA", f"Capa L{layer} limpia en RAM (disable={disable})")
+            return {"action": "clear_overlay_layer", "layer": layer, "overlay": overlay, "layers": layers_data}
+
+    def _layer_act_set_rgb_layer(self, payload: dict[str, Any]) -> dict[str, Any]:
+        layer = validate_layer(int(payload.get("layer", self._active_layer)))
+        with self._lock:
+            client = self._ensure_client()
+            current = client.get_rgb_layer(layer)
+            updated = RgbLayerConfig(
+                layer=layer,
+                enable=bool(payload.get("enable", current.enable)),
+                mode=int(payload.get("mode", 1 if current.mode == 255 else current.mode)),
+                hue=int(payload.get("hue", current.hue)),
+                sat=int(payload.get("sat", current.sat)),
+                val=min(RGB_MATRIX_MAX_VAL, max(0, int(payload.get("val", current.val or 159)))),
+            )
+            client.set_rgb_layer(updated, persist=False)
+            self._rgb_layers_cache[layer] = client.get_rgb_layer(layer)
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            self.append_log(
+                "INFO",
+                "CAPA",
+                f"RGBLayer L{layer} RAM: enable={updated.enable} mode={updated.mode} val={updated.val}",
+            )
+            return {
+                "action": "set_rgb_layer",
+                "rgb_layer": asdict(self._rgb_layers_cache[layer]),
+                "layers": layers_data,
+            }
+
+    def _layer_act_comp_add(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name", "")).strip()
+        if not name or name in DEFAULT_LAYER_PRIORITIES:
+            raise ValueError("Ingresa un nombre valido distinto a base/app_profile/alert/whatsapp.")
+        priority = int(payload.get("priority", 150))
+        enabled = bool(payload.get("enabled", True))
+        if "pixels" in payload:
+            raw_px = payload["pixels"]
+            if not isinstance(raw_px, list) or len(raw_px) != LED_COUNT:
+                raise ValueError(f"pixels debe tener {LED_COUNT} elementos")
+            pixels = [parse_color_input(item) for item in raw_px]
+        else:
+            zone = str(payload.get("zone", "wasd"))
+            color = parse_color_input(payload.get("color", [0, 220, 255, 255]))
+            pixels = build_diagnostic_frame(
+                preset="zone",
+                color=color,
+                zone=zone,
+                base=[RgbaPixel.transparent() for _ in range(LED_COUNT)],
+            )
+        with self._lock:
+            self.compositor.set_layer_pixels(name, pixels, priority=priority, enabled=enabled)
+            sync_res = self._sync_composed_to_ram(
+                auto_enable=True,
+                require_device=bool(payload.get("require_device", False)),
+                log_source="CAPA",
+                log_message=f"Capa compositor '{name}' (prio={priority}) agregada en RAM",
+            )
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            return {"action": "add_compositor_layer", "overlay": sync_res, "layers": layers_data}
+
+    def _layer_act_comp_toggle(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name", "")).strip()
+        if not name or name == "base" or name not in self.compositor.layers:
+            raise ValueError(f"Capa compositor no conmutable: {name}")
+        enabled = bool(payload.get("enabled", True))
+        with self._lock:
+            self.compositor.set_layer_enabled(name, enabled)
+            sync_res = self._sync_composed_to_ram(
+                auto_enable=True,
+                require_device=bool(payload.get("require_device", False)),
+                log_source="CAPA",
+                log_message=f"Capa compositor '{name}' -> {'ON' if enabled else 'OFF'}",
+            )
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            return {"action": "toggle_compositor_layer", "overlay": sync_res, "layers": layers_data}
+
+    def _layer_act_comp_delete(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name", "")).strip()
+        if not name or name in DEFAULT_LAYER_PRIORITIES:
+            raise ValueError(f"No se puede eliminar capa reservada: {name}")
+        with self._lock:
+            removed = self.compositor.remove_layer(name)
+            if not removed:
+                raise ValueError(f"Capa compositor no encontrada: {name}")
+            sync_res = self._sync_composed_to_ram(
+                auto_enable=True,
+                require_device=bool(payload.get("require_device", False)),
+                log_source="CAPA",
+                log_message=f"Capa compositor '{name}' eliminada en RAM",
+            )
+            layers_data = self._publish_layers_update(scan_keymap=False)
+            return {"action": "delete_compositor_layer", "overlay": sync_res, "layers": layers_data}
+
+    def _sync_composed_to_ram(
+        self,
+        *,
+        auto_enable: bool,
+        require_device: bool,
+        log_source: str,
+        log_message: str,
+    ) -> dict[str, Any]:
+        """Recompone capas activas y sincroniza el frame final en RAM (capa base 0) sin tocar EEPROM."""
+        composed, report = self.compositor.compose()
+        has_lit_pixels = any(px.a > 0 for px in composed)
+        tx_packets = 0
+
+        if require_device or self._last_connected is not False:
+            try:
+                client = self._ensure_client()
+                if not client.supports_rgb_overlay():
+                    if require_device:
+                        raise XapHidError("El firmware conectado no soporta RGBOverlay (requiere 1.1.0).")
+                else:
+                    layer = 0
+                    current = self._overlay_cache.get(layer)
+                    if current is None or layer not in self._overlay_synced_layers:
+                        current = client.get_all_rgb_overlay_leds(layer)
+                        self._overlay_cache[layer] = current
+                        self._overlay_synced_layers.add(layer)
+                    layer_active = client.get_rgb_overlay_layer_enable(layer)
+                    if has_lit_pixels and auto_enable:
+                        self._capture_snapshot_if_missing(client, layer)
+                        tx_packets = client.set_overlay_frame(
+                            layer,
+                            composed,
+                            previous=current,
+                            auto_enable=True,
+                        )
+                        self._overlay_cache[layer] = composed
+                        self._overlay_layer_enables[layer] = True
+                    elif layer_active and not has_lit_pixels:
+                        tx_packets = client.set_overlay_frame(
+                            layer,
+                            composed,
+                            previous=current,
+                            auto_enable=False,
+                        )
+                        client.set_rgb_overlay_layer_enable(layer, False)
+                        self._overlay_cache[layer] = composed
+                        self._overlay_layer_enables[layer] = False
+            except (XapDeviceNotFoundError, XapDisconnectedError, XapHidError, OSError) as exc:
+                if require_device:
+                    raise
+                self.append_log("WARN", log_source, f"Sin envio HID en RAM: {exc}")
+
+        status = self.refresh_status(sync_pixels=False, emit_event=True)
+        overlay_payload = {
+            "layer": 0,
+            "tx_packets": tx_packets,
+            "brightness_mode": report.brightness_mode,
+            "scale_factor": round(report.scale_factor, 4),
+            "estimated_power_pct": round(report.final_power_pct, 1),
+            "power_report": report.to_dict(),
+            "overlay_enabled": status["keyboard"]["rgb_overlay_enabled"],
+            "layer_enable": self._overlay_layer_enables.get(0, False),
+            "pixels": [[px.r, px.g, px.b, px.a] for px in composed],
+        }
+        self.bus.publish("overlay_updated", overlay_payload)
+        self.append_log("INFO", log_source, f"{log_message} | tramas={tx_packets}")
+        return overlay_payload
+
+    def _on_window_changed(self, info: ForegroundWindowInfo | None) -> None:
+        with self._lock:
+            self._current_window = info
+            self.bus.publish(
+                "window_changed",
+                {
+                    "window": info.to_dict() if info else None,
+                    "auto_enabled": self._window_auto_enabled,
+                    "active_rule_id": self._active_rule_id,
+                    "timestamp_utc": utc_now_iso(),
+                },
+            )
+            if self._window_auto_enabled:
+                self._apply_window_evaluation(info, force=False, require_device=False)
+
+    def _apply_window_evaluation(
+        self,
+        info: ForegroundWindowInfo | None,
+        *,
+        force: bool = False,
+        require_device: bool = False,
+    ) -> dict[str, Any]:
+        if not self._window_auto_enabled:
+            cleared = self._active_rule_id is not None
+            if cleared:
+                self._active_rule_id = None
+                self.compositor.set_layer_pixels(
+                    "app_profile",
+                    [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+                    priority=200,
+                    enabled=False,
+                )
+                overlay_res = self._sync_composed_to_ram(
+                    auto_enable=True,
+                    require_device=require_device,
+                    log_source="PERFIL",
+                    log_message="Monitor de perfiles detenido; capa app_profile desactivada",
+                )
+            else:
+                overlay_res = {"tx_packets": 0}
+            return {"matched_rule": None, "changed": cleared, **overlay_res}
+
+        matched = select_matching_rule(self._window_rules, info)
+        if matched is None:
+            if self._active_rule_id is not None:
+                prev_id = self._active_rule_id
+                self._active_rule_id = None
+                self.compositor.set_layer_pixels(
+                    "app_profile",
+                    [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+                    priority=200,
+                    enabled=False,
+                )
+                overlay_res = self._sync_composed_to_ram(
+                    auto_enable=True,
+                    require_device=require_device,
+                    log_source="PERFIL",
+                    log_message=f"Sin coincidencia activa (salio de '{prev_id}'); capa app_profile limpia",
+                )
+                self.bus.publish("profiles_updated", self.get_profiles_payload(include_open_windows=False))
+                return {"matched_rule": None, "changed": True, **overlay_res}
+            return {"matched_rule": None, "changed": False, "tx_packets": 0}
+
+        if self._active_rule_id == matched.id and not force:
+            return {"matched_rule": matched.to_dict(), "changed": False, "tx_packets": 0}
+
+        pixels, suggested_bmode = matched.resolve_pixels(self.profiles_dir)
+        self.compositor.set_layer_pixels("app_profile", pixels, priority=200, enabled=True)
+        if suggested_bmode:
+            self.compositor.set_brightness_controls(brightness_mode=suggested_bmode)
+            self._brightness_mode = self.compositor.brightness_mode
+
+        self._active_rule_id = matched.id
+        proc_label = info.process_name if info else "?"
+        overlay_res = self._sync_composed_to_ram(
+            auto_enable=True,
+            require_device=require_device,
+            log_source="PERFIL",
+            log_message=f"Perfil '{matched.name}' activado en RAM para {proc_label}",
+        )
+        self.bus.publish("profiles_updated", self.get_profiles_payload(include_open_windows=False))
+        return {"matched_rule": matched.to_dict(), "changed": True, **overlay_res}
+
+    def get_profiles_payload(self, *, include_open_windows: bool = True) -> dict[str, Any]:
+        with self._lock:
+            if self._current_window is None:
+                try:
+                    self._current_window = self._window_monitor.sample_once(force_notify=False)
+                except OSError:
+                    self._current_window = None
+            open_windows: list[dict[str, Any]] = []
+            if include_open_windows:
+                try:
+                    open_windows = self._open_windows_provider(40)
+                except OSError:
+                    open_windows = []
+            composed, report = self.compositor.compose()
+            return {
+                "auto_enabled": self._window_auto_enabled,
+                "active_rule_id": self._active_rule_id,
+                "monitor_running": self._window_monitor.is_running,
+                "current_window": self._current_window.to_dict() if self._current_window else None,
+                "open_windows": open_windows,
+                "rules": [rule.to_dict() for rule in self._window_rules],
+                "layers": self.compositor.describe_layers(),
+                "power_report": report.to_dict(),
+                "pixels": [[px.r, px.g, px.b, px.a] for px in composed],
+                "presets": list_lighting_presets(self.profiles_dir),
+            }
+
+    def update_profiles_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "auto_enabled" in payload:
+                self._window_auto_enabled = bool(payload["auto_enabled"])
+            save_window_profiles_store(
+                self._window_rules,
+                auto_enabled=self._window_auto_enabled,
+                profiles_dir=self.profiles_dir,
+            )
+            if self._window_auto_enabled and self._current_window is None:
+                self._current_window = self._window_monitor.sample_once(force_notify=False)
+            eval_res = self._apply_window_evaluation(
+                self._current_window,
+                force=self._window_auto_enabled,
+                require_device=False,
+            )
+            snapshot = self.get_profiles_payload(include_open_windows=False)
+            self.bus.publish("profiles_updated", snapshot)
+            return {**snapshot, "tx_packets": eval_res.get("tx_packets", 0)}
+
+    def save_window_rule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        rule = WindowRule.from_dict(payload)
+        with self._lock:
+            updated_rules: list[WindowRule] = []
+            replaced = False
+            for existing in self._window_rules:
+                if existing.id == rule.id:
+                    updated_rules.append(rule)
+                    replaced = True
+                else:
+                    updated_rules.append(existing)
+            if not replaced:
+                updated_rules.append(rule)
+            self._window_rules = updated_rules
+            save_window_profiles_store(
+                self._window_rules,
+                auto_enabled=self._window_auto_enabled,
+                profiles_dir=self.profiles_dir,
+            )
+            self.append_log("INFO", "PERFIL", f"Regla guardada: '{rule.name}' ({rule.process_match})")
+            eval_res = self._apply_window_evaluation(
+                self._current_window,
+                force=True,
+                require_device=False,
+            )
+            snapshot = self.get_profiles_payload(include_open_windows=False)
+            self.bus.publish("profiles_updated", snapshot)
+            return {"saved_rule": rule.to_dict(), "tx_packets": eval_res.get("tx_packets", 0), **snapshot}
+
+    def delete_window_rule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        target_id = str(payload.get("id", "")).strip()
+        if not target_id:
+            raise ValueError("Falta 'id' de regla a eliminar.")
+        with self._lock:
+            filtered = [r for r in self._window_rules if r.id != target_id]
+            if len(filtered) == len(self._window_rules):
+                raise ValueError(f"Regla no encontrada: {target_id}")
+            self._window_rules = filtered
+            save_window_profiles_store(
+                self._window_rules,
+                auto_enabled=self._window_auto_enabled,
+                profiles_dir=self.profiles_dir,
+            )
+            self.append_log("INFO", "PERFIL", f"Regla eliminada: {target_id}")
+            eval_res = self._apply_window_evaluation(
+                self._current_window,
+                force=self._active_rule_id == target_id,
+                require_device=False,
+            )
+            snapshot = self.get_profiles_payload(include_open_windows=False)
+            self.bus.publish("profiles_updated", snapshot)
+            return {"deleted_id": target_id, "tx_packets": eval_res.get("tx_packets", 0), **snapshot}
+
+    def test_window_rule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Previsualiza una regla en la capa `app_profile` en RAM sin escribir EEPROM."""
+        clear = bool(payload.get("clear", False))
+        with self._lock:
+            if clear:
+                self._active_rule_id = None
+                self.compositor.set_layer_pixels(
+                    "app_profile",
+                    [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+                    priority=200,
+                    enabled=False,
+                )
+                overlay_res = self._sync_composed_to_ram(
+                    auto_enable=True,
+                    require_device=bool(payload.get("require_device", False)),
+                    log_source="PERFIL",
+                    log_message="Vista previa de capa app_profile limpia en RAM",
+                )
+                snapshot = self.get_profiles_payload(include_open_windows=False)
+                return {**snapshot, "tx_packets": overlay_res["tx_packets"]}
+
+            if "rule" in payload and isinstance(payload["rule"], dict):
+                rule = WindowRule.from_dict(payload["rule"])
+            else:
+                target_id = str(payload.get("id", "")).strip()
+                rule = next((r for r in self._window_rules if r.id == target_id), None)
+                if rule is None:
+                    raise ValueError(f"Regla no encontrada para prueba: {target_id}")
+
+            pixels, suggested_bmode = rule.resolve_pixels(self.profiles_dir)
+            self.compositor.set_layer_pixels("app_profile", pixels, priority=200, enabled=True)
+            if suggested_bmode:
+                self.compositor.set_brightness_controls(brightness_mode=suggested_bmode)
+                self._brightness_mode = self.compositor.brightness_mode
+            self._active_rule_id = rule.id
+            overlay_res = self._sync_composed_to_ram(
+                auto_enable=True,
+                require_device=bool(payload.get("require_device", True)),
+                log_source="PERFIL",
+                log_message=f"Prueba RAM de regla '{rule.name}'",
+            )
+            snapshot = self.get_profiles_payload(include_open_windows=False)
+            self.bus.publish("profiles_updated", snapshot)
+            return {**snapshot, **overlay_res}
+
+    def evaluate_foreground_window(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Evalua manualmente o con ventana simulada las reglas activas en RAM."""
+        opts = payload or {}
+        with self._lock:
+            if "process_name" in opts or "window_title" in opts:
+                info = ForegroundWindowInfo(
+                    hwnd=int(opts.get("hwnd", 1)),
+                    pid=int(opts.get("pid", 1000)),
+                    process_name=str(opts.get("process_name", "")).strip().lower(),
+                    exe_path=str(opts.get("exe_path", "")),
+                    window_title=str(opts.get("window_title", "")),
+                )
+                self._current_window = info
+                self.bus.publish(
+                    "window_changed",
+                    {
+                        "window": info.to_dict(),
+                        "auto_enabled": self._window_auto_enabled,
+                        "active_rule_id": self._active_rule_id,
+                        "timestamp_utc": utc_now_iso(),
+                    },
+                )
+            else:
+                info = self._window_monitor.sample_once(force_notify=False)
+                self._current_window = info
+
+            if "auto_enabled" in opts:
+                self._window_auto_enabled = bool(opts["auto_enabled"])
+
+            eval_res = self._apply_window_evaluation(
+                self._current_window,
+                force=bool(opts.get("force", False)),
+                require_device=bool(opts.get("require_device", False)),
+            )
+            snapshot = self.get_profiles_payload(include_open_windows=False)
+            return {**snapshot, **eval_res}
 
 
 class CtrlBridgeServer(ThreadingHTTPServer):
@@ -895,6 +1696,7 @@ class CtrlBridgeServer(ThreadingHTTPServer):
             target=self._poll_loop, name="ctrl-hid-poller", daemon=True
         )
         self._poller_thread.start()
+        self.state.start_window_monitor()
 
     def _poll_loop(self) -> None:
         self.state.refresh_status(sync_pixels=True, emit_event=False)
@@ -1063,11 +1865,21 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
         if route == "/api/overlay":
             try:
-                layer = int(params.get("layer", ["0"])[0])
+                raw_lyr = params.get("layer", [None])[0]
+                layer = int(raw_lyr) if raw_lyr is not None else None
                 data = self.server.state.get_overlay_payload(layer=layer)
                 self._send_json(HTTPStatus.OK, data)
             except ValueError as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        if route == "/api/layers":
+            scan_km = params.get("scan_keymap", ["0"])[0] in ("1", "true", "yes")
+            inc_px = params.get("include_pixels", ["0"])[0] in ("1", "true", "yes")
+            self._send_json(
+                HTTPStatus.OK,
+                self.server.state.get_layers_payload(scan_keymap=scan_km, include_pixels=inc_px),
+            )
             return
 
         if route == "/api/compositor":
@@ -1076,6 +1888,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
         if route == "/api/presets":
             self._send_json(HTTPStatus.OK, self.server.state.list_presets())
+            return
+
+        if route == "/api/profiles":
+            include_win = params.get("windows", ["1"])[0] not in ("0", "false", "no")
+            self._send_json(
+                HTTPStatus.OK,
+                self.server.state.get_profiles_payload(include_open_windows=include_win),
+            )
             return
 
         if route == "/api/events":
@@ -1117,6 +1937,11 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
                 return
 
+            if route == "/api/layers/action":
+                result = self.server.state.handle_layer_action(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
             if route == "/api/brightness":
                 result = self.server.state.update_brightness(body)
                 self._send_json(HTTPStatus.OK, result)
@@ -1134,6 +1959,31 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if route == "/api/matrix":
                 result = self.server.state.set_matrix_ram(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/profiles/config":
+                result = self.server.state.update_profiles_config(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/profiles/rule":
+                result = self.server.state.save_window_rule(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/profiles/delete":
+                result = self.server.state.delete_window_rule(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/profiles/test":
+                result = self.server.state.test_window_rule(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/profiles/evaluate":
+                result = self.server.state.evaluate_foreground_window(body)
                 self._send_json(HTTPStatus.OK, result)
                 return
 
