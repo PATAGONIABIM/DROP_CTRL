@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794589998.1244042,
-    "seen": 1794590058.7215433,
-    "ast_hash": "f719c78efecad2912858a977875ae093",
+    "mtime": 1794590996.460897,
+    "seen": 1794591075.1082997,
+    "ast_hash": "f4d25afb25ee5d2c6379354fefa16945",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/bridge_server.py": {
-    "mtime": 1794589624.3891678,
-    "seen": 1794590058.7215433,
-    "ast_hash": "361fbc25fbd8cd52893970db912d8590",
+    "mtime": 1794590803.904771,
+    "seen": 1794591075.1082997,
+    "ast_hash": "a3b1000cc60e74fce4d0a1d4b6c4043a",
     "semantic_hash": ""
   },
   "tests/test_bridge_server.py": {
@@ -96,15 +96,15 @@
     "semantic_hash": ""
   },
   "web/core.js": {
-    "mtime": 1794589689.9199524,
-    "seen": 1794590058.7215433,
-    "ast_hash": "8e114c7e1be05f2439c50408e4c7ba38",
+    "mtime": 1794590864.9528115,
+    "seen": 1794591075.1082997,
+    "ast_hash": "d574a9bf5c4602434801292962b8a2b9",
     "semantic_hash": ""
   },
   "web/index.html": {
-    "mtime": 1794589649.9582927,
-    "seen": 1794590058.7215433,
-    "ast_hash": "d6b118f3987ab57dbb400df8c8ccca0d",
+    "mtime": 1794590822.5729825,
+    "seen": 1794591075.1082997,
+    "ast_hash": "0061b6761607379672c1c2b9b0f7a2f1",
     "semantic_hash": ""
   },
   "scripts/smoke_test_etapa3.py": {
@@ -264,15 +264,21 @@
     "semantic_hash": ""
   },
   "src/tray.py": {
-    "mtime": 1794590032.998261,
-    "seen": 1794590058.7215433,
-    "ast_hash": "dd2f270b0692722e03888d089ee4a177",
+    "mtime": 1794590718.0945282,
+    "seen": 1794591075.1082997,
+    "ast_hash": "c96ea41d869a9067871094a95980f3b7",
     "semantic_hash": ""
   },
   "tests/test_etapa7_e2e.py": {
-    "mtime": 1794589910.0305119,
-    "seen": 1794590058.7215433,
+    "mtime": 1794590214.6080246,
+    "seen": 1794591075.1082997,
     "ast_hash": "4f99551129646ea19668c6b4b57289b5",
+    "semantic_hash": ""
+  },
+  "tests/test_system_controls.py": {
+    "mtime": 1794590915.3891907,
+    "seen": 1794591075.1082997,
+    "ast_hash": "885d0b36d61301f7190fa394878af6f1",
     "semantic_hash": ""
   }
 }

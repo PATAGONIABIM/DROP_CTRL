@@ -297,6 +297,10 @@
       const data = parseData(ev);
       if (data && handlers.onUsbReconnected) handlers.onUsbReconnected(data);
     });
+    source.addEventListener("system_updated", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onSystemUpdated) handlers.onSystemUpdated(data);
+    });
     source.addEventListener("log", (ev) => {
       const data = parseData(ev);
       if (data && handlers.onLog) handlers.onLog(data);
@@ -591,6 +595,9 @@
         }
         if (cb.onUsbReconnected) cb.onUsbReconnected(data);
       },
+      onSystemUpdated: (data) => {
+        if (cb.onSystemUpdated) cb.onSystemUpdated(data);
+      },
       onLog: (entry) => prependLog(els.logBody, entry, 120),
     });
 
@@ -603,8 +610,120 @@
       zoneSelect: document.getElementById("zoneSelect"),
       colorPicker: document.getElementById("colorPicker"),
       brightnessSelect: document.getElementById("brightnessSelect"),
+      autostartCheck: document.getElementById("autostartCheck"),
+      trayEnabledCheck: document.getElementById("trayEnabledCheck"),
+      btnHideTray: document.getElementById("btnHideTray"),
+      btnShutdownBridge: document.getElementById("btnShutdownBridge"),
+      trayStatusBadge: document.getElementById("trayStatusBadge"),
+      systemNotice: document.getElementById("systemNotice"),
     });
-    const ctrl = createSharedController(els);
+
+    function renderSystem(sys) {
+      if (!sys) return;
+      if (els.autostartCheck) {
+        els.autostartCheck.checked = Boolean(sys.autostart_installed);
+        els.autostartCheck.disabled = sys.autostart_supported === false;
+      }
+      if (els.trayEnabledCheck) {
+        els.trayEnabledCheck.checked = Boolean(sys.tray_enabled);
+        els.trayEnabledCheck.disabled = sys.tray_supported === false || Boolean(sys.tray_disabled_by_cli);
+      }
+      if (els.btnHideTray) {
+        els.btnHideTray.disabled = !sys.tray_visible;
+      }
+      if (els.trayStatusBadge) {
+        if (sys.tray_disabled_by_cli) {
+          els.trayStatusBadge.textContent = "[TRAY --NO-TRAY]";
+          els.trayStatusBadge.className = "badge-status is-muted";
+        } else if (sys.tray_visible) {
+          els.trayStatusBadge.textContent = "[TRAY ACTIVO]";
+          els.trayStatusBadge.className = "badge-status is-solid";
+        } else {
+          els.trayStatusBadge.textContent = "[TRAY OCULTO]";
+          els.trayStatusBadge.className = "badge-status is-muted";
+        }
+      }
+    }
+
+    const ctrl = createSharedController(els, {
+      onStatus: (status) => {
+        if (status && status.system) renderSystem(status.system);
+      },
+      onSystemUpdated: renderSystem,
+    });
+
+    async function updateSystem(body, labelOk) {
+      if (els.systemNotice) els.systemNotice.textContent = "[APLICANDO CONFIGURACION DE SISTEMA...]";
+      try {
+        const res = await apiFetch("/api/system", { method: "POST", body }, "system");
+        renderSystem(res);
+        if (els.systemNotice) els.systemNotice.textContent = labelOk;
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        if (els.systemNotice) els.systemNotice.textContent = `[ERROR SISTEMA] ${err.message}`;
+        await loadSystem();
+      }
+    }
+
+    async function loadSystem() {
+      try {
+        const sys = await apiFetch("/api/system?refresh=1", {}, "system_get");
+        renderSystem(sys);
+      } catch (_err) {
+        /* silenciar abortos */
+      }
+    }
+
+    if (els.autostartCheck) {
+      els.autostartCheck.addEventListener("change", () => {
+        const on = els.autostartCheck.checked;
+        updateSystem(
+          { autostart: on },
+          on
+            ? "[AUTOARRANQUE ACTIVO] CTRL-Studio iniciara oculto en System Tray con Windows."
+            : "[AUTOARRANQUE DESACTIVADO] Eliminado el inicio automatico con Windows."
+        );
+      });
+    }
+    if (els.trayEnabledCheck) {
+      els.trayEnabledCheck.addEventListener("change", () => {
+        const on = els.trayEnabledCheck.checked;
+        updateSystem(
+          { tray_enabled: on },
+          on
+            ? "[TRAY ACTIVO] Icono visible en la bandeja del sistema."
+            : "[TRAY OCULTO] Icono ocultado; servidor y automatizacion siguen activos."
+        );
+      });
+    }
+    if (els.btnHideTray) {
+      els.btnHideTray.addEventListener("click", () => {
+        updateSystem(
+          { hide_tray: true },
+          "[TRAY OCULTO] Icono ocultado; puedes reactivarlo aqui cuando quieras."
+        );
+      });
+    }
+    if (els.btnShutdownBridge) {
+      els.btnShutdownBridge.addEventListener("click", async () => {
+        if (els.btnShutdownBridge) els.btnShutdownBridge.disabled = true;
+        if (els.systemNotice) els.systemNotice.textContent = "[DETENIENDO SERVIDOR CTRL-STUDIO...]";
+        try {
+          await apiFetch("/api/shutdown", { method: "POST", body: {} }, "shutdown");
+          if (els.trayStatusBadge) {
+            els.trayStatusBadge.textContent = "[SERVIDOR DETENIDO]";
+            els.trayStatusBadge.className = "badge-status is-muted";
+          }
+          if (els.systemNotice) {
+            els.systemNotice.textContent = "[APAGADO] Puente detenido. Ejecuta INICIAR_CTRL_STUDIO.bat para volver a abrir.";
+          }
+        } catch (err) {
+          if (err.name === "AbortError") return;
+          if (els.btnShutdownBridge) els.btnShutdownBridge.disabled = false;
+          if (els.systemNotice) els.systemNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
 
     async function handleApply() {
       const preset = els.presetSelect ? els.presetSelect.value : "diagnostic";
@@ -653,6 +772,7 @@
       syncZoneState();
     }
     ctrl.loadBase();
+    loadSystem();
   }
 
   function initLightingPage() {

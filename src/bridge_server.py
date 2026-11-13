@@ -15,6 +15,7 @@ import mimetypes
 import os
 from pathlib import Path
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -97,6 +98,80 @@ from src.xap_hid import (
 
 BRIDGE_VERSION = "0.2.0"
 WEB_DIR = (PROJECT_ROOT / "web").resolve()
+SYSTEM_SETTINGS_FILENAME = "system_settings.local.json"
+
+
+def load_system_settings_store(profiles_dir: Path | None = None) -> dict[str, Any]:
+    """Carga preferencias locales de bandeja/sistema (archivo gitignorado)."""
+    root = (profiles_dir or PROFILES_DIR).resolve()
+    target = (root / SYSTEM_SETTINGS_FILENAME).resolve()
+    settings: dict[str, Any] = {"tray_enabled": True}
+    if target.is_file():
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and "tray_enabled" in raw:
+                settings["tray_enabled"] = bool(raw["tray_enabled"])
+        except (OSError, json.JSONDecodeError):
+            pass
+    return settings
+
+
+def save_system_settings_store(
+    settings: dict[str, Any],
+    profiles_dir: Path | None = None,
+) -> Path:
+    root = (profiles_dir or PROFILES_DIR).resolve()
+    root.mkdir(parents=True, exist_ok=True)
+    target = (root / SYSTEM_SETTINGS_FILENAME).resolve()
+    payload = {
+        "schema": "ctrl_studio_system_v1",
+        "tray_enabled": bool(settings.get("tray_enabled", True)),
+    }
+    target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return target
+
+
+def default_autostart_provider(action: str) -> dict[str, Any]:
+    """Consulta, instala o desinstala el autoarranque silencioso mediante install_autostart.ps1."""
+    normalized = str(action or "status").strip().lower()
+    action_map = {"status": "Status", "install": "Install", "uninstall": "Uninstall"}
+    if normalized not in action_map:
+        raise ValueError(f"Accion de autoarranque invalida: {action}")
+    if sys.platform != "win32":
+        return {"installed": False, "method": "Shortcut", "supported": False}
+    script_path = (PROJECT_ROOT / "scripts" / "install_autostart.ps1").resolve()
+    if not script_path.is_file():
+        raise ValueError(f"Script no encontrado: {script_path}")
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    proc = subprocess.run(
+        [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            str(script_path),
+            "-Action",
+            action_map[normalized],
+            "-Method",
+            "Shortcut",
+            "-Json",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=12.0,
+        creationflags=flags,
+    )
+    if proc.returncode != 0:
+        err = (proc.stderr or proc.stdout or f"codigo {proc.returncode}").strip()
+        raise ValueError(f"Error configurando autoarranque Windows: {err}")
+    parsed = json.loads(proc.stdout)
+    return {
+        "installed": bool(parsed.get("installed", False)),
+        "method": str(parsed.get("method", "Shortcut")),
+        "shortcut_path": str(parsed.get("shortcut_path", "")),
+        "supported": True,
+    }
 
 SUITE_MODULES: tuple[dict[str, str], ...] = (
     {
@@ -299,6 +374,8 @@ class BridgeState:
         whatsapp_winrt_provider: Callable[[str, bool], WhatsappNotificationSnapshot] | None = None,
         whatsapp_sqlite_provider: Callable[[str, bool], WhatsappNotificationSnapshot] | None = None,
         whatsapp_handlers_provider: Callable[[], list[dict[str, Any]]] | None = None,
+        autostart_provider: Callable[[str], dict[str, Any]] | None = None,
+        tray_controller: Any | None = None,
         web_dir: Path | None = None,
         profiles_dir: Path | None = None,
         bus: EventBus | None = None,
@@ -395,6 +472,14 @@ class BridgeState:
         self._last_reconnect_tx_packets: int = 0
         self._session_ram_layers: set[int] = set()
         self._usb_watcher = UsbDeviceWatcher(self._on_usb_device_change)
+
+        self._autostart_provider = autostart_provider or default_autostart_provider
+        self._tray_controller = tray_controller
+        self._tray_cli_disabled: bool = False
+        sys_settings = load_system_settings_store(self.profiles_dir)
+        self._tray_enabled: bool = bool(sys_settings.get("tray_enabled", True))
+        self._autostart_cache: dict[str, Any] | None = None
+
         self._status_cache: dict[str, Any] = self._build_disconnected_status(False)
 
         self.append_log(
@@ -519,6 +604,119 @@ class BridgeState:
             "current_window": self._current_window.to_dict() if self._current_window else None,
         }
 
+    def set_tray_controller(self, controller: Any | None, *, cli_disabled: bool = False) -> None:
+        with self._lock:
+            self._tray_controller = controller
+            self._tray_cli_disabled = bool(cli_disabled)
+
+    def _query_autostart_info(self, *, refresh: bool = False) -> dict[str, Any]:
+        if not refresh:
+            if self._autostart_cache is not None and self._autostart_provider is not default_autostart_provider:
+                return dict(self._autostart_cache)
+            if self._autostart_provider is default_autostart_provider:
+                if sys.platform != "win32":
+                    return {"installed": False, "method": "Shortcut", "supported": False}
+                appdata = os.environ.get("APPDATA", "")
+                lnk_path = (
+                    Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup" / "CTRL-Studio.lnk"
+                    if appdata
+                    else None
+                )
+                return {
+                    "installed": bool(lnk_path and lnk_path.is_file()),
+                    "method": "Shortcut",
+                    "shortcut_path": str(lnk_path) if lnk_path else "",
+                    "supported": True,
+                }
+        try:
+            res = dict(self._autostart_provider("status"))
+        except Exception as exc:
+            res = {
+                "installed": False,
+                "method": "Shortcut",
+                "supported": sys.platform == "win32",
+                "error": str(exc),
+            }
+        self._autostart_cache = res
+        return dict(res)
+
+    def get_system_payload(self, *, refresh: bool = False) -> dict[str, Any]:
+        with self._lock:
+            auto = self._query_autostart_info(refresh=refresh)
+            ctrl = self._tray_controller
+            tray_visible = bool(getattr(ctrl, "is_visible", False)) if ctrl is not None else False
+            tray_supported = (
+                bool(ctrl.is_supported()) if (ctrl is not None and hasattr(ctrl, "is_supported")) else (sys.platform == "win32")
+            )
+            return {
+                "autostart_installed": bool(auto.get("installed", False)),
+                "autostart_method": str(auto.get("method", "Shortcut")),
+                "autostart_supported": bool(auto.get("supported", sys.platform == "win32")),
+                "shortcut_path": str(auto.get("shortcut_path", "")),
+                "tray_supported": tray_supported,
+                "tray_enabled": self._tray_enabled and not self._tray_cli_disabled,
+                "tray_visible": tray_visible,
+                "tray_disabled_by_cli": self._tray_cli_disabled,
+                "bridge_url": f"http://{self.config.host}:{self.config.port}/",
+            }
+
+    def update_system_settings(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Habilita o deshabilita el autoarranque Windows y el icono de bandeja sin cerrar el puente."""
+        opts = payload or {}
+        if not isinstance(opts, dict):
+            raise ValueError("Payload de sistema debe ser un objeto JSON.")
+
+        controller_to_start = None
+        controller_to_stop = None
+        log_messages: list[str] = []
+
+        with self._lock:
+            if "autostart" in opts:
+                want_auto = bool(opts["autostart"])
+                res = dict(self._autostart_provider("install" if want_auto else "uninstall"))
+                self._autostart_cache = res
+                actual = bool(res.get("installed", want_auto))
+                log_messages.append(
+                    f"Autoarranque silencioso Windows {'ACTIVADO' if actual else 'DESACTIVADO'}"
+                )
+
+            want_tray: bool | None = None
+            if opts.get("hide_tray") is True:
+                want_tray = False
+            elif "tray_enabled" in opts:
+                want_tray = bool(opts["tray_enabled"])
+
+            if want_tray is not None:
+                self._tray_enabled = want_tray
+                save_system_settings_store(
+                    {"tray_enabled": self._tray_enabled},
+                    profiles_dir=self.profiles_dir,
+                )
+                if self._tray_controller is not None and not self._tray_cli_disabled:
+                    if want_tray:
+                        controller_to_start = self._tray_controller
+                    else:
+                        controller_to_stop = self._tray_controller
+                log_messages.append(
+                    "Icono System Tray HABILITADO"
+                    if want_tray
+                    else "Icono System Tray OCULTADO (puente HTTP/RAM activo)"
+                )
+
+        if controller_to_stop is not None:
+            controller_to_stop.stop()
+        if controller_to_start is not None:
+            controller_to_start.start()
+            controller_to_start.notify_status_changed(self.get_status(force_refresh=False))
+
+        for msg in log_messages:
+            self.append_log("INFO", "SYSTEM", msg)
+
+        snapshot = self.get_system_payload(refresh=False)
+        self.bus.publish("system_updated", snapshot)
+        self.bus.publish("status", self.get_status(force_refresh=False))
+        return snapshot
+
     def _build_disconnected_status(self, bootloader_present: bool) -> dict[str, Any]:
         max_pwm = 255 if self._brightness_mode == "BOOST" else RGB_MATRIX_MAX_VAL
         pixels = self._overlay_cache.get(self._active_layer, [])
@@ -551,6 +749,7 @@ class BridgeState:
             },
             "profiles": self._profiles_summary(),
             "usb": self._usb_summary(),
+            "system": self.get_system_payload(refresh=False),
             "hardware": {
                 "led_count": LED_COUNT,
                 "key_count": KEY_LED_COUNT,
@@ -706,6 +905,7 @@ class BridgeState:
                     },
                     "profiles": self._profiles_summary(),
                     "usb": self._usb_summary(),
+                    "system": self.get_system_payload(refresh=False),
                     "hardware": {
                         "led_count": LED_COUNT,
                         "key_count": KEY_LED_COUNT,
@@ -808,6 +1008,7 @@ class BridgeState:
             snap["timestamp_utc"] = utc_now_iso()
             snap["modules"] = self.get_modules_status()
             snap["usb"] = self._usb_summary()
+            snap["system"] = self.get_system_payload(refresh=False)
             return snap
 
     def _capture_snapshot_if_missing(self, client: CtrlV2XapClient, layer: int) -> None:
@@ -2953,6 +3154,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if route == "/api/system":
+            refresh = params.get("refresh", ["1"])[0] not in ("0", "false", "no")
+            self._send_json(
+                HTTPStatus.OK,
+                self.server.state.get_system_payload(refresh=refresh),
+            )
+            return
+
         if route == "/api/events":
             self._handle_sse()
             return
@@ -3097,6 +3306,11 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
                 return
 
+            if route == "/api/system":
+                result = self.server.state.update_system_settings(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
             if route == "/api/shutdown":
                 self._send_json(
                     HTTPStatus.OK,
@@ -3200,14 +3414,23 @@ def run_server(
                     on_reconnect=lambda: state.reconnect_usb(),
                     on_stop_overlay=lambda: state.stop_overlay({}),
                     on_exit=server.request_shutdown,
+                    on_toggle_autostart=lambda: state.update_system_settings(
+                        {
+                            "autostart": not bool(
+                                state.get_system_payload(refresh=True).get("autostart_installed")
+                            )
+                        }
+                    ),
+                    on_hide_tray=lambda: state.update_system_settings({"tray_enabled": False}),
                 )
+                state.set_tray_controller(tray_app, cli_disabled=False)
                 bus_sub_id, bus_q = state.bus.subscribe()
 
                 def _tray_sync_loop() -> None:
                     while server is not None and not server._stop_event.is_set():
                         try:
                             env = bus_q.get(timeout=0.5)
-                            if env.get("event") in {"status", "usb_reconnected", "overlay_updated"}:
+                            if env.get("event") in {"status", "usb_reconnected", "overlay_updated", "system_updated"}:
                                 tray_app.notify_status_changed(state.get_status(force_refresh=False))
                         except queue.Empty:
                             continue
@@ -3219,7 +3442,10 @@ def run_server(
                     name="ctrl-tray-sync",
                     daemon=True,
                 ).start()
-                tray_app.start()
+                if state.get_system_payload(refresh=False).get("tray_enabled", True):
+                    tray_app.start()
+        else:
+            state.set_tray_controller(None, cli_disabled=True)
 
         if not quiet:
             print(f"[CTRL-STUDIO] Puente HTTP/SSE activo en {url}")

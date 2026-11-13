@@ -46,6 +46,8 @@ ID_OPEN_WHATSAPP = 1005
 ID_STATUS_INFO = 1010
 ID_RECONNECT = 1020
 ID_STOP_OVERLAY = 1021
+ID_TOGGLE_AUTOSTART = 1022
+ID_HIDE_TRAY = 1098
 ID_EXIT = 1099
 
 LRESULT = ctypes.c_ssize_t
@@ -323,12 +325,16 @@ class Win32TrayIcon:
         on_reconnect: Callable[[], Any],
         on_stop_overlay: Callable[[], Any],
         on_exit: Callable[[], Any],
+        on_toggle_autostart: Callable[[], Any] | None = None,
+        on_hide_tray: Callable[[], Any] | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._status_getter = status_getter
         self._on_reconnect = on_reconnect
         self._on_stop_overlay = on_stop_overlay
         self._on_exit = on_exit
+        self._on_toggle_autostart = on_toggle_autostart
+        self._on_hide_tray = on_hide_tray
 
         self._lock = threading.Lock()
         self._stop_event = threading.Event()
@@ -340,6 +346,16 @@ class Win32TrayIcon:
     @staticmethod
     def is_supported() -> bool:
         return sys.platform == "win32"
+
+    @property
+    def is_visible(self) -> bool:
+        with self._lock:
+            return (
+                self._hwnd is not None
+                and self._thread is not None
+                and self._thread.is_alive()
+                and not self._stop_event.is_set()
+            )
 
     def start(self) -> None:
         if not self.is_supported():
@@ -436,7 +452,13 @@ class Win32TrayIcon:
                 user32.AppendMenuW(hmenu, MF_STRING | MF_GRAYED, ID_STATUS_INFO, format_tray_status_menu_text(st))
                 user32.AppendMenuW(hmenu, MF_STRING, ID_RECONNECT, "Reconectar Teclado USB")
                 user32.AppendMenuW(hmenu, MF_STRING, ID_STOP_OVERLAY, "Detener Overlay RAM (Restaurar)")
+                if self._on_toggle_autostart is not None:
+                    sys_info = (st or {}).get("system") or {}
+                    auto_on = bool(sys_info.get("autostart_installed", False))
+                    auto_txt = "Desactivar Autoarranque Windows" if auto_on else "Activar Autoarranque Windows"
+                    user32.AppendMenuW(hmenu, MF_STRING, ID_TOGGLE_AUTOSTART, auto_txt)
                 user32.AppendMenuW(hmenu, MF_SEPARATOR, 0, None)
+                user32.AppendMenuW(hmenu, MF_STRING, ID_HIDE_TRAY, "Ocultar icono (mantener servidor)")
                 user32.AppendMenuW(hmenu, MF_STRING, ID_EXIT, "Salir de CTRL-Studio")
 
                 pt = wintypes.POINT()
@@ -469,15 +491,18 @@ class Win32TrayIcon:
                 self._run_async_action(self._on_reconnect)
             elif cmd_id == ID_STOP_OVERLAY:
                 self._run_async_action(self._on_stop_overlay)
+            elif cmd_id == ID_TOGGLE_AUTOSTART:
+                if self._on_toggle_autostart is not None:
+                    self._run_async_action(self._on_toggle_autostart)
+            elif cmd_id == ID_HIDE_TRAY:
+                self._stop_event.set()
+                if self._on_hide_tray is not None:
+                    threading.Thread(target=self._on_hide_tray, daemon=True).start()
+                user32.DestroyWindow(hwnd)
             elif cmd_id == ID_EXIT:
                 self._stop_event.set()
-                nid = _NOTIFYICONDATAW()
-                nid.cbSize = ctypes.sizeof(_NOTIFYICONDATAW)
-                nid.hWnd = hwnd
-                nid.uID = 1
-                shell32.Shell_NotifyIconW(NIM_DELETE, ctypes.byref(nid))
                 threading.Thread(target=self._on_exit, daemon=True).start()
-                user32.PostQuitMessage(0)
+                user32.DestroyWindow(hwnd)
 
         def _wndproc(h: int, msg: int, wparam: int, lparam: int) -> int:
             if msg == taskbar_msg and taskbar_msg != 0:
@@ -557,12 +582,18 @@ class Win32TrayIcon:
                 user32.TranslateMessage(ctypes.byref(msg))
                 user32.DispatchMessageW(ctypes.byref(msg))
         finally:
+            if hwnd:
+                try:
+                    user32.DestroyWindow(hwnd)
+                except OSError:
+                    pass
             if hicon_ok:
                 user32.DestroyIcon(hicon_ok)
             if hicon_off:
                 user32.DestroyIcon(hicon_off)
             with self._lock:
                 self._hwnd = None
+                self._thread = None
             try:
                 user32.UnregisterClassW(class_name, hinst)
             except OSError:

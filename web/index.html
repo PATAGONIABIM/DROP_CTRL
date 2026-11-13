@@ -119,6 +119,30 @@
       </section>
 
       <div class="side-stack">
+        <section class="card" aria-labelledby="systemCardTitle">
+          <div class="card-head">
+            <h2 id="systemCardTitle" class="card-title">SISTEMA Y SEGUNDO PLANO (TRAY / AUTOARRANQUE)</h2>
+            <span id="trayStatusBadge" class="badge-status is-muted">[TRAY --]</span>
+          </div>
+          <div class="card-body">
+            <div class="toolbar">
+              <label class="checkbox-field">
+                <input id="autostartCheck" type="checkbox">
+                AUTOARRANQUE CON WINDOWS (SILENCIOSO)
+              </label>
+              <label class="checkbox-field">
+                <input id="trayEnabledCheck" type="checkbox" checked>
+                ICONO EN BANDEJA (SYSTEM TRAY)
+              </label>
+              <button id="btnHideTray" type="button" class="btn btn-sm">OCULTAR ICONO</button>
+              <button id="btnShutdownBridge" type="button" class="btn btn-sm">SALIR / DETENER SERVIDOR</button>
+            </div>
+            <p id="systemNotice" class="action-note" aria-live="polite">
+              Ocultar el icono mantiene el puente activo en segundo plano; Salir detiene todo el servicio.
+            </p>
+          </div>
+        </section>
+
         <section class="card" aria-labelledby="modulesCardTitle">
           <div class="card-head">
             <h2 id="modulesCardTitle" class="card-title">DIRECTORIO DE MODULOS</h2>
