@@ -97,6 +97,10 @@
    - Las rutas `0x02, 0x05..0x0C, 0x0F` operan sin bit `SECURE` (`flags=0x0200`); `GetMultipleRGBOverlayLEDs (0x02, 0x0B)` exige `13 B` exactos (`[layer, count(1..11), idx[11]]`, respuesta `44 B`) y `SetMultipleRGBOverlayLEDs (0x02, 0x0C)` exige `57 B` exactos (`[layer, count(<=11), idx[11], rgba[44]]`).
    - Mapa físico `119` LEDs verificados (`KEY_LED_INDEX` `0..86` en `LAYOUT_tkl_ansi` + `32` perimetrales `87..118`) centralizado en `src/xap_hid.py` con `WinXapChannel` hilo-seguro (`RLock`), `CtrlV2XapClient`, escalado de potencia USB y envío diff incremental.
    - En estado inicial de `1.1.0`, el flag global `RGBOverlay` arranca activo (`True`) mientras `L0..L7` arrancan deshabilitadas (`False`); `set_overlay_frame(..., auto_enable=True)` habilita ambos flags únicamente en RAM sin invocar `SaveRGBOverlay (0x02, 0x0F)`.
+8. **[Puente HTTP/SSE Stdlib, Geometría 119-LED y Hub Editorial (`Etapa 2`)]**:
+   - `src/bridge_server.py` opera únicamente en biblioteca estándar (`ThreadingHTTPServer` en `127.0.0.1:18432`) con `EventBus` SSE (`hello`, `status`, `overlay_updated`, `overlay_stopped`, `log`), poller HID no bloqueante y protección de rutas estáticas + token opcional `LOCAL_NOTIFY_TOKEN`.
+   - `get_physical_layout()` (`src/xap_hid.py`) reproduce las `87` teclas TKL + `32` LEDs perimetrales de `ConfigBlob` en un lienzo normalizado `20.5 × 8.5` unidades con verificación automatizada de `0` solapamientos y `0` desbordamientos.
+   - Capa frontend compartida desacoplada en `web/style.css` (Editorial Monocromático Barlow sin sombras/emojis), `web/core.js` (`AbortController`, `EventSource`, diff DOM por celda) y `web/index.html`; nota de entorno: Chrome en esta sesión no tenía habilitado `remote-debugging` (`DevToolsActivePort`), por lo que la validación se ejecutó sobre HTTP/SSE vivo, `node --check web/core.js` y tests de geometría/DOM.
 
 ---
 
@@ -124,7 +128,7 @@
 
 - **Etapa 0 (COMPLETADO)**: Inicialización Git, estructura desacoplada, `.env.example`, `scripts/test_env_config.py`, `scripts/probe_xap_readonly.py`, `scripts/flash_stock_1_1_0.py`, backups JSON/UF2 y upgrade verificado a firmware `1.1.0`.
 - **Etapa 1 (COMPLETADO)**: Driver HID/XAP en Python estándar (`src/xap_hid.py`), deduplicación en `scripts/`, suite `tests/test_xap_hid.py` + smoke test vivo en RAM (`scripts/smoke_test_etapa1.py`).
-- **Etapa 2**: Puente HTTP/SSE local (`src/bridge_server.py`) + `web/style.css` + `web/core.js` + Hub `web/index.html`.
+- **Etapa 2 (COMPLETADO)**: Puente HTTP/SSE local (`src/bridge_server.py`) + `web/style.css` + `web/core.js` + Hub `web/index.html` + tests (`tests/test_bridge_server.py`, `scripts/smoke_test_etapa2.py`).
 - **Etapa 3**: Editor visual `119` LEDs + modo Boost `255` PWM + Power Budget Guard (`web/lighting.html`, `web/brightness.html`, `src/compositor.py`).
 - **Etapa 4**: Motor de perfiles automáticos por ventana activa (`src/monitors/window_monitor.py`, `web/profiles.html`).
 - **Etapa 5**: Monitor de procesos finalizados, acción requerida y webhook `/api/notify` (`src/monitors/process_monitor.py`, `web/alerts.html`).
@@ -141,7 +145,7 @@
 | **Diagnóstico y Plan** | Ingeniería Inversa + Plan | `docs/PLAN_MAESTRO.md` | - | **COMPLETADO** | Auditoría completa `app.asar`, firmware `0.20.8`/`1.1.0`/`via`/`vial`, `IS31FL3733`, WinRT WhatsApp. |
 | **Etapa 0** | Bootstrap + Backup + Repo Privado + Firmware `1.1.0` | `src/config.py`, `scripts/*.py`, `profiles/backup_ctrlv2_*.json`, `backup/CURRENT.UF2` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **COMPLETADO** | Repo privado `PATAGONIABIM/DROP_CTRL` sincronizado, backups `0.20.8` (JSON XAP + UF2 físico) guardados, `1.1.0` flasheado vía `TinyUF2` (`H:\CTRL_V2`) y verificado en vivo (`QMK 0.25.17`, `KeyboardCaps=0x39fff`, `RGBOverlay` activo). |
 | **Etapa 1** | Transporte HID/XAP | `src/xap_hid.py`, `tests/test_xap_hid.py`, `scripts/smoke_test_etapa1.py` | `scripts/probe_xap_readonly.py`, `scripts/backup_keyboard_config.py`, `scripts/flash_stock_1_1_0.py` | **COMPLETADO** | Driver `mi_02` hilo-seguro (`WinXapChannel`/`CtrlV2XapClient`), deduplicación Win32 en `scripts/`, 11 tests unitarios y smoke test en vivo en RAM (`119` LEDs, diff y boost `255` con restauración exacta, `0` escrituras EEPROM). |
-| **Etapa 2** | Puente Local + Hub | `src/bridge_server.py`, `web/index.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Loopback HTTP/SSE + Editorial Barlow. |
+| **Etapa 2** | Puente Local + Hub | `src/bridge_server.py`, `web/index.html`, `tests/test_bridge_server.py`, `scripts/smoke_test_etapa2.py` | `web/style.css`, `web/core.js`, `src/xap_hid.py` | **COMPLETADO** | Loopback HTTP/SSE (`ThreadingHTTPServer` + `EventBus`), geometría 119-LED verificada (`0` solapamientos), Hub Editorial Barlow con prueba RAM + restauración snapshot (`0` EEPROM), 15 tests + smoke live OK. |
 | **Etapa 3** | Editor 119-LEDs + Boost | `web/lighting.html`, `web/brightness.html`, `src/compositor.py` | `web/style.css`, `web/core.js` | **PENDIENTE** | Mapa interactivo + `255 PWM` + Power Guard. |
 | **Etapa 4** | Perfiles por Programa | `src/monitors/window_monitor.py`, `web/profiles.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Hook foco ventana Windows. |
 | **Etapa 5** | Procesos y Acción Req. | `src/monitors/process_monitor.py`, `web/alerts.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Procesos + diálogos + webhook `/api/notify`. |
@@ -162,3 +166,6 @@
 - [x] Implementar driver HID/XAP thread-safe en `src/xap_hid.py` (`WinXapChannel`, `CtrlV2XapClient`, rutas `0x02`/`0x06.0x04`, lotes `13 B`/`57 B`, `KEY_LED_INDEX`, presupuesto USB).
 - [x] Eliminar duplicación Win32 HID en `scripts/probe_xap_readonly.py`, `scripts/backup_keyboard_config.py` y `scripts/flash_stock_1_1_0.py` reutilizando `src/xap_hid.py`.
 - [x] Incorporar suite unitaria offline `tests/test_xap_hid.py` (11 pruebas) y verificar smoke test vivo en RAM (`scripts/smoke_test_etapa1.py`) con restauración exacta sin escrituras EEPROM.
+- [x] Implementar puente local stdlib HTTP/SSE `src/bridge_server.py` (`EventBus`, `BridgeState`, endpoints `/api/status`, `/api/layout`, `/api/overlay/*`, `/api/events`).
+- [x] Maquetar capa visual Editorial Monocromática Barlow compartida (`web/style.css`), núcleo cliente con `AbortController` (`web/core.js`) y Hub (`web/index.html`) con esquema 119-LED sin solapamientos.
+- [x] Validar integración HTTP/SSE y hardware RAM (`tests/test_bridge_server.py` + `scripts/smoke_test_etapa2.py`) con `0` escrituras EEPROM.
