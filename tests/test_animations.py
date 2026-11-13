@@ -4,14 +4,21 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import queue
 import sys
 import tempfile
+import threading
+import time
 from typing import Any
 import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+if str(PROJECT_ROOT / "tests") not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT / "tests"))
 
 from src.animations import (  # noqa: E402
     ANIMATIONS_FILENAME,
@@ -73,7 +80,19 @@ from src.monitors.window_monitor import (  # noqa: E402
     load_window_profiles_store,
     save_window_profiles_store,
 )
-from src.xap_hid import KEY_LED_COUNT, KEY_LED_INDEX, LED_COUNT, LED_REGIONS, RgbaPixel  # noqa: E402
+from src.bridge_server import BridgeState, CtrlBridgeServer  # noqa: E402
+from src.tray import ID_STOP_ANIMATIONS, ID_TOGGLE_TOUCH_REACTIVE, Win32TrayIcon  # noqa: E402
+from src.xap_hid import (  # noqa: E402
+    KEY_LED_COUNT,
+    KEY_LED_INDEX,
+    LED_COUNT,
+    LED_REGIONS,
+    OVERLAY_LAYER_COUNT,
+    CtrlV2XapClient,
+    RgbaPixel,
+    XapDisconnectedError,
+)
+from test_xap_hid import FakeXapTransport  # noqa: E402
 
 
 class _FakeAudioBackend:
@@ -1816,6 +1835,679 @@ class TestCompositorAndRuleAnimationSchema(unittest.TestCase):
         evt_dict["animation"]["repeat_count"] = 99
         self.assertEqual(by_source["PROCESS_EXIT"].animation["repeat_count"], 4)
         self.assertEqual(rules[0].animation["repeat_count"], 4)
+
+
+class _DisconnectableAnimationTransport(FakeXapTransport):
+    """Fake XAP transport capaz de emular desconexion y reconexion USB."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.usb_unplugged = False
+
+    def unplug_and_lose_ram(self) -> None:
+        self.usb_unplugged = True
+        self.overlay_enabled = False
+        self.layer_enables = {layer: False for layer in range(OVERLAY_LAYER_COUNT)}
+        self.overlay_pixels = {
+            layer: [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            for layer in range(OVERLAY_LAYER_COUNT)
+        }
+
+    def replug_usb(self) -> None:
+        self.usb_unplugged = False
+
+    def query_route(
+        self, routes: tuple[int, ...] | list[int], data: bytes = b"", timeout_ms: int = 1000
+    ) -> tuple[int, bytes]:
+        if self.usb_unplugged:
+            raise XapDisconnectedError("USB desenchufado simulado.")
+        return super().query_route(routes, data=data, timeout_ms=timeout_ms)
+
+
+def _http_get_json(port: int, path: str) -> tuple[int, dict[str, Any]]:
+    with urlopen(f"http://127.0.0.1:{port}{path}", timeout=3.0) as res:
+        return res.status, json.loads(res.read().decode("utf-8"))
+
+
+def _http_post_json(port: int, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+    req = Request(
+        f"http://127.0.0.1:{port}{path}",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urlopen(req, timeout=3.0) as res:
+            return res.status, json.loads(res.read().decode("utf-8"))
+    except HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8"))
+
+
+def _wait_until(predicate, *, timeout_s: float = 1.5, step_s: float = 0.02) -> bool:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        if predicate():
+            return True
+        time.sleep(step_s)
+    return bool(predicate())
+
+
+class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
+    """Pruebas de integracion para bucle RAM en BridgeState, /api/animations, SSE y Tray."""
+
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.profiles_dir = Path(self._tmp.name)
+        self.transport = _DisconnectableAnimationTransport()
+        self.audio_backend = _FakeAudioBackend()
+        self.audio_monitor = WindowsAudioMonitor(backend=self.audio_backend)
+        self.raw_monitor = DropCtrlRawInputMonitor(on_event=lambda _evt: None)
+        self.state = self._make_state()
+        self.server = CtrlBridgeServer(
+            self.state,
+            host="127.0.0.1",
+            port=0,
+            auth_token="",
+            poll_interval_s=0.0,
+        )
+        self.port = self.server.server_port
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def _make_state(self) -> BridgeState:
+        return BridgeState(
+            client_factory=lambda: CtrlV2XapClient(transport=self.transport),
+            interface_probe=lambda *_args: (
+                None
+                if self.transport.usb_unplugged
+                else {
+                    "vid": 0x359B,
+                    "pid": 0x0009,
+                    "version": 0x0200,
+                    "usage_page": 0xFF51,
+                    "usage": 0x0058,
+                }
+            ),
+            all_interfaces_probe=lambda *_args: [],
+            audio_monitor=self.audio_monitor,
+            raw_input_monitor=self.raw_monitor,
+            profiles_dir=self.profiles_dir,
+        )
+
+    def tearDown(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2.0)
+        self.state.close()
+        self._tmp.cleanup()
+
+    def test_tray_exposes_touch_and_stop_animation_ids(self) -> None:
+        self.assertEqual(ID_TOGGLE_TOUCH_REACTIVE, 1023)
+        self.assertEqual(ID_STOP_ANIMATIONS, 1024)
+        self.assertTrue(callable(Win32TrayIcon.update_state))
+
+        called: list[str] = []
+        icon = Win32TrayIcon(
+            base_url=f"http://127.0.0.1:{self.port}",
+            status_getter=self.state.get_status,
+            on_reconnect=lambda: called.append("reconnect"),
+            on_stop_overlay=lambda: called.append("stop_overlay"),
+            on_exit=lambda: called.append("exit"),
+            on_toggle_touch_reactive=lambda: self.state.handle_animation_action(
+                {
+                    "action": "set_touch_reactive",
+                    "enabled": not bool(self.state.get_animations_payload()["touch_reactive_enabled"]),
+                }
+            ),
+            on_stop_animations=lambda: self.state.handle_animation_action({"action": "stop_all"}),
+        )
+        icon.update_state(self.state.get_status())
+        self.assertIsNotNone(icon._on_toggle_touch_reactive)
+        self.assertIsNotNone(icon._on_stop_animations)
+
+        icon._on_toggle_touch_reactive()
+        self.assertFalse(self.state.get_animations_payload()["touch_reactive_enabled"])
+        icon._on_stop_animations()
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_animations_crud_presets_touch_volume_and_zero_eeprom(self) -> None:
+        st, initial = _http_get_json(self.port, "/api/animations")
+        self.assertEqual(st, 200)
+        self.assertIn("touch_reactive_enabled", initial)
+        self.assertIn("target_fps", initial)
+        self.assertIn("touch_backend", initial)
+        self.assertIn("audio", initial)
+        self.assertIn("engine", initial)
+        self.assertIn("tracks", initial)
+        self.assertIn("presets", initial)
+        self.assertIn("volume_f1_f12_osd", initial["presets"])
+        self.assertIn("touch_ripple_all", initial["presets"])
+
+        # add_track
+        st, added = _http_post_json(
+            self.port,
+            "/api/animations",
+            {
+                "action": "add_track",
+                "track": {
+                    "id": "custom_pulse",
+                    "name": "Pulso ESC",
+                    "scope": "compositor_layer",
+                    "scope_id": "base",
+                    "target_mode": "multi_key",
+                    "leds": [0],
+                    "effect": "fade_in_out",
+                    "params": {"period_ms": 300, "color": [0, 255, 255, 255], "min_alpha": 0.2},
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        ids = [t["id"] for t in added["tracks"]]
+        self.assertIn("custom_pulse", ids)
+
+        # update_track + toggle_track
+        st, updated = _http_post_json(
+            self.port,
+            "/api/animations",
+            {
+                "action": "update_track",
+                "track": {
+                    "id": "custom_pulse",
+                    "name": "Pulso ESC v2",
+                    "scope": "compositor_layer",
+                    "scope_id": "base",
+                    "target_mode": "multi_key",
+                    "leds": [0],
+                    "effect": "on_off",
+                    "params": {"on_ms": 150, "off_ms": 150, "color_on": [255, 128, 0, 255]},
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        track_row = next(t for t in updated["tracks"] if t["id"] == "custom_pulse")
+        self.assertEqual(track_row["effect"], "on_off")
+
+        st, toggled = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "toggle_track", "id": "custom_pulse", "enabled": False},
+        )
+        self.assertEqual(st, 200)
+        track_row = next(t for t in toggled["tracks"] if t["id"] == "custom_pulse")
+        self.assertFalse(track_row["enabled"])
+
+        # Persistencia en animations.local.json al recargar estado
+        touch_on, fps, loaded_tracks = load_animations_store(self.profiles_dir)
+        self.assertTrue(touch_on)
+        self.assertEqual(fps, 30)
+        self.assertTrue(any(t.id == "custom_pulse" and not t.enabled for t in loaded_tracks))
+
+        # Errores de validacion devuelven HTTP 400
+        st, bad_err = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "unknown_verb"},
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("error", bad_err)
+
+        st, bad_track = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "add_track", "track": {"id": "bad", "name": "Bad", "effect": "nope"}},
+        )
+        self.assertEqual(st, 400)
+
+        # delete_track
+        st, deleted = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "delete_track", "id": "custom_pulse"},
+        )
+        self.assertEqual(st, 200)
+        self.assertNotIn("custom_pulse", [t["id"] for t in deleted["tracks"]])
+
+        # load_preset volume_f1_f12_osd + simulate_volume
+        st, preset_res = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "load_preset", "preset_id": "volume_f1_f12_osd"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(any(t["id"] == "volume_f1_f12_osd" and t["enabled"] for t in preset_res["tracks"]))
+
+        st, sim_vol = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "simulate_volume", "level": 0.75, "muted": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertAlmostEqual(sim_vol["audio"]["level"], 0.75, places=2)
+
+        f1_idx = KEY_LED_INDEX["F1"]
+        f9_idx = KEY_LED_INDEX["F9"]
+        f12_idx = KEY_LED_INDEX["F12"]
+        ok_vol = _wait_until(
+            lambda: self.transport.overlay_pixels[0][f1_idx].a > 0
+            and self.transport.overlay_pixels[0][f9_idx].a > 0
+        )
+        self.assertTrue(ok_vol)
+        self.assertEqual(self.transport.overlay_pixels[0][f12_idx], RgbaPixel.transparent())
+
+        # simulate_volume reset a None restaura lectura real
+        st, sim_reset = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "simulate_volume", "level": None},
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(sim_reset["audio"]["simulated"])
+
+        # load_preset touch_ripple_all + simulate_touch + set_touch_reactive
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "load_preset", "preset_id": "touch_ripple_all"},
+        )
+        self.assertEqual(st, 200)
+        space_idx = KEY_LED_INDEX["SPC"]
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "simulate_touch", "led_index": space_idx, "pressed": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][space_idx].a > 0))
+
+        st, touch_off = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "set_touch_reactive", "enabled": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(touch_off["touch_reactive_enabled"])
+        _, full_status = _http_get_json(self.port, "/api/status")
+        self.assertFalse(full_status["touch_reactive_enabled"])
+
+        # stop_all detiene animaciones en RAM con 0 escrituras EEPROM
+        st, stopped = _http_post_json(self.port, "/api/animations", {"action": "stop_all"})
+        self.assertEqual(st, 200)
+        self.assertTrue(all(not t["enabled"] for t in stopped["tracks"]))
+        self.assertTrue(
+            _wait_until(lambda: all(px == RgbaPixel.transparent() for px in self.transport.overlay_pixels[0]))
+        )
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_audio_monitor_sampling_in_anim_loop_real_time(self) -> None:
+        self.audio_backend.level = 0.20
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "load_preset", "preset_id": "volume_f1_f12_osd"},
+        )
+        self.assertEqual(st, 200)
+
+        f1_idx = KEY_LED_INDEX["F1"]
+        f10_idx = KEY_LED_INDEX["F10"]
+        # Esperar baseline inicial del muestreo de audio y luego simular cambio real de volumen
+        self.assertTrue(_wait_until(lambda: self.audio_backend.calls >= 1))
+        self.audio_backend.level = 0.25
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][f1_idx].a > 0))
+
+        # Sube volumen real en backend sin HTTP simulate_volume; el bucle debe muestrearlo
+        self.audio_backend.level = 0.90
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][f10_idx].a > 0))
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_sse_emits_animations_updated_and_throttled_animation_frame(self) -> None:
+        received: queue.Queue[tuple[str, float, dict[str, Any]]] = queue.Queue()
+        stop_sse = threading.Event()
+
+        def _sse_reader() -> None:
+            with urlopen(f"http://127.0.0.1:{self.port}/api/events", timeout=5.0) as resp:
+                evt_name = ""
+                data_lines: list[str] = []
+                while not stop_sse.is_set():
+                    raw = resp.readline()
+                    if not raw:
+                        break
+                    line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
+                    if line.startswith("event:"):
+                        evt_name = line[6:].strip()
+                    elif line.startswith("data:"):
+                        data_lines.append(line[5:].strip())
+                    elif line == "" and evt_name:
+                        try:
+                            payload = json.loads("\n".join(data_lines) or "{}")
+                        except json.JSONDecodeError:
+                            payload = {}
+                        received.put((evt_name, time.monotonic(), payload))
+                        evt_name = ""
+                        data_lines = []
+
+        sse_thread = threading.Thread(target=_sse_reader, daemon=True)
+        sse_thread.start()
+        try:
+            # Esperar evento inicial status para confirmar suscripcion activa
+            saw_initial = False
+            deadline = time.monotonic() + 2.0
+            while time.monotonic() < deadline:
+                try:
+                    ev, _, _ = received.get(timeout=0.5)
+                    if ev == "status":
+                        saw_initial = True
+                        break
+                except queue.Empty:
+                    pass
+            self.assertTrue(saw_initial)
+
+            # Activar pista continua para generar animations_updated y multiples animation_frame
+            st, _ = _http_post_json(
+                self.port,
+                "/api/animations",
+                {
+                    "action": "add_track",
+                    "track": {
+                        "id": "sse_breathe",
+                        "name": "SSE Breathe",
+                        "scope": "compositor_layer",
+                        "scope_id": "base",
+                        "target_mode": "multi_key",
+                        "leds": [0, 1],
+                        "effect": "fade_in_out",
+                        "params": {"period_ms": 220, "color": [0, 200, 255, 255]},
+                        "enabled": True,
+                    },
+                },
+            )
+            self.assertEqual(st, 200)
+
+            saw_updated = False
+            frame_times: list[float] = []
+            last_frame_payload: dict[str, Any] = {}
+            collect_until = time.monotonic() + 0.65
+            while time.monotonic() < collect_until:
+                try:
+                    ev, ts, pl = received.get(timeout=0.1)
+                except queue.Empty:
+                    continue
+                if ev == "animations_updated":
+                    saw_updated = True
+                elif ev == "animation_frame":
+                    frame_times.append(ts)
+                    last_frame_payload = pl
+                    if saw_updated and len(frame_times) >= 3:
+                        break
+
+            self.assertTrue(saw_updated)
+            self.assertGreaterEqual(len(frame_times), 3)
+            self.assertEqual(len(last_frame_payload.get("pixels", [])), LED_COUNT)
+            self.assertIn("audio", last_frame_payload)
+            self.assertIn("engine", last_frame_payload)
+
+            # Verificar throttle >= ~80ms (margen de jitter scheduler 65ms)
+            gaps = [b - a for a, b in zip(frame_times, frame_times[1:])]
+            for gap in gaps:
+                self.assertGreaterEqual(gap, 0.065)
+        finally:
+            stop_sse.set()
+            _http_post_json(self.port, "/api/animations", {"action": "stop_all"})
+            sse_thread.join(timeout=1.5)
+
+    def test_notify_animation_blinks_without_wiping_base_and_cleans_up_on_ack_and_ttl(self) -> None:
+        esc_idx = KEY_LED_INDEX["ESC"]
+        other_idx = KEY_LED_INDEX["A"]
+
+        # Fijar capa base L0 en dos teclas: ESC azul, A verde
+        st, _ = _http_post_json(
+            self.port,
+            "/api/overlay/apply",
+            {
+                "layer": 0,
+                "auto_enable": True,
+                "updates": {
+                    str(esc_idx): [0, 0, 120, 255],
+                    str(other_idx): [0, 120, 0, 255],
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(self.transport.overlay_pixels[0][esc_idx], RgbaPixel(0, 0, 120, 255))
+        self.assertEqual(self.transport.overlay_pixels[0][other_idx], RgbaPixel(0, 120, 0, 255))
+
+        # Especificacion de animacion invalida en /api/notify devuelve HTTP 400
+        st, bad_notify = _http_post_json(
+            self.port,
+            "/api/notify",
+            {
+                "title": "Bad anim",
+                "led_indices": [esc_idx],
+                "color": [255, 0, 0, 255],
+                "animation": {"effect": "on_off", "on_ms": 0},
+            },
+        )
+        self.assertEqual(st, 400)
+        self.assertIn("error", bad_notify)
+
+        # Alerta con animacion on_off parpadeante en ESC
+        st, notify_res = _http_post_json(
+            self.port,
+            "/api/notify",
+            {
+                "title": "Build fallo",
+                "led_indices": [esc_idx],
+                "color": [255, 0, 0, 255],
+                "ttl_seconds": 5,
+                "animation": {"effect": "on_off", "on_ms": 110, "off_ms": 110, "blend_mode": "alpha"},
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertIsNotNone(notify_res.get("active_alert"))
+        self.assertTrue(
+            any(t["id"] == "ephem_alert" and t.get("ephemeral") for t in self.state.get_animations_payload()["tracks"])
+        )
+
+        # Observar fase ON (rojo) y fase OFF (azul de base intacto) mientras tecla A sigue verde
+        saw_on = False
+        saw_off = False
+        deadline = time.monotonic() + 0.8
+        while time.monotonic() < deadline and not (saw_on and saw_off):
+            px_esc = self.transport.overlay_pixels[0][esc_idx]
+            px_a = self.transport.overlay_pixels[0][other_idx]
+            self.assertEqual(px_a, RgbaPixel(0, 120, 0, 255))
+            if px_esc.r >= 180 and px_esc.b < 40:
+                saw_on = True
+            elif px_esc.b >= 100 and px_esc.r < 40:
+                saw_off = True
+            time.sleep(0.025)
+        self.assertTrue(saw_on)
+        self.assertTrue(saw_off)
+
+        # ACK limpia ephem_alert y restaura base inmediatamente
+        st, _ = _http_post_json(self.port, "/api/alerts/ack", {})
+        self.assertEqual(st, 200)
+        self.assertFalse(
+            any(t["id"] == "ephem_alert" for t in self.state.get_animations_payload()["tracks"])
+        )
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][esc_idx] == RgbaPixel(0, 0, 120, 255)))
+
+        # Segunda alerta con TTL corto debe limpiar ephem_alert al caducar
+        st, _ = _http_post_json(
+            self.port,
+            "/api/notify",
+            {
+                "title": "TTL Test",
+                "led_indices": [esc_idx],
+                "color": [255, 80, 0, 255],
+                "ttl_seconds": 1,
+                "animation": {"effect": "fade_in_out", "period_ms": 180},
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(
+            any(t["id"] == "ephem_alert" for t in self.state.get_animations_payload()["tracks"])
+        )
+        self.assertTrue(
+            _wait_until(
+                lambda: not any(t["id"] == "ephem_alert" for t in self.state.get_animations_payload()["tracks"]),
+                timeout_s=2.0,
+            )
+        )
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][esc_idx] == RgbaPixel(0, 0, 120, 255)))
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_window_rule_and_whatsapp_rule_ephemeral_animations(self) -> None:
+        # Guardar regla de ventana con animacion y habilitar auto_enabled
+        rule = WindowRule(
+            id="code_anim",
+            name="VS Code Pulse",
+            enabled=True,
+            priority=500,
+            process_match="code.exe",
+            zone_colors={"wasd": [0, 255, 180, 255]},
+            animation={"effect": "fade_in_out", "period_ms": 220, "min_alpha": 0.2},
+        )
+        st, _ = _http_post_json(self.port, "/api/profiles/config", {"auto_enabled": True})
+        self.assertEqual(st, 200)
+        st, _ = _http_post_json(self.port, "/api/profiles/rule", rule.to_dict())
+        self.assertEqual(st, 200)
+
+        st, _ = _http_post_json(
+            self.port,
+            "/api/profiles/evaluate",
+            {"process_name": "Code.exe", "window_title": "DROP_CTRL", "exe_path": "C:/Code.exe"},
+        )
+        self.assertEqual(st, 200)
+        anim_data = self.state.get_animations_payload()
+        self.assertTrue(any(t["id"] == "ephem_profile" and t.get("ephemeral") for t in anim_data["tracks"]))
+
+        # No debe persistir pistas efimeras en animations.local.json
+        _, _, disk_tracks = load_animations_store(self.profiles_dir)
+        self.assertFalse(any(t.id == "ephem_profile" for t in disk_tracks))
+
+        # Simular cambio a ventana sin regla limpia ephem_profile
+        st, _ = _http_post_json(
+            self.port,
+            "/api/profiles/evaluate",
+            {"process_name": "notepad.exe", "window_title": "Notas", "exe_path": "C:/notepad.exe"},
+        )
+        self.assertEqual(st, 200)
+        anim_data = self.state.get_animations_payload()
+        self.assertFalse(any(t["id"] == "ephem_profile" for t in anim_data["tracks"]))
+
+        # WhatsApp visual test con animacion on_off
+        st, _ = _http_post_json(
+            self.port,
+            "/api/whatsapp/config",
+            {
+                "auto_enabled": True,
+                "zone_colors": {"f_row": [37, 211, 102, 255]},
+                "animation": {"effect": "on_off", "on_ms": 120, "off_ms": 120},
+            },
+        )
+        self.assertEqual(st, 200)
+        st, _ = _http_post_json(self.port, "/api/whatsapp/evaluate", {"action": "test_visual"})
+        self.assertEqual(st, 200)
+        self.assertTrue(
+            any(t["id"] == "ephem_whatsapp" and t.get("ephemeral") for t in self.state.get_animations_payload()["tracks"])
+        )
+
+        st, _ = _http_post_json(self.port, "/api/whatsapp/evaluate", {"action": "clear"})
+        self.assertEqual(st, 200)
+        self.assertFalse(
+            any(t["id"] == "ephem_whatsapp" for t in self.state.get_animations_payload()["tracks"])
+        )
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_hardware_overlay_layer_animation_budget_and_cleanup(self) -> None:
+        # Presupuesto ESTANDAR escala blanco puro en capa L2
+        st, _ = _http_post_json(
+            self.port,
+            "/api/brightness",
+            {"brightness_mode": "ESTANDAR", "max_power_budget_pct": 15, "master_gain": 1.0},
+        )
+        self.assertEqual(st, 200)
+
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {
+                "action": "add_track",
+                "track": {
+                    "id": "hw_l2_pulse",
+                    "name": "Hardware L2",
+                    "scope": "hardware_layer",
+                    "scope_id": "2",
+                    "target_mode": "region",
+                    "region": "all",
+                    "leds": [],
+                    "effect": "fade_in_out",
+                    "params": {"period_ms": 200, "color": [255, 255, 255, 255], "min_alpha": 0.4},
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+
+        self.assertTrue(
+            _wait_until(lambda: self.transport.layer_enables.get(2, False) and self.transport.overlay_pixels[2][0].a > 0)
+        )
+        px = self.transport.overlay_pixels[2][0]
+        self.assertGreater(px.r, 0)
+        self.assertLessEqual(px.r, 140)
+
+        # Al borrar pista de hardware_layer se limpia la capa L2
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "delete_track", "id": "hw_l2_pulse"},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[2][0] == RgbaPixel.transparent()
+                and not self.transport.layer_enables.get(2, False)
+            )
+        )
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_anim_loop_survives_usb_disconnect_and_resumes_on_reconnect(self) -> None:
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {
+                "action": "add_track",
+                "track": {
+                    "id": "usb_resilient",
+                    "name": "USB Resilient",
+                    "scope": "compositor_layer",
+                    "scope_id": "base",
+                    "target_mode": "multi_key",
+                    "leds": [0],
+                    "effect": "fade_in_out",
+                    "params": {"period_ms": 200, "color": [0, 255, 255, 255], "min_alpha": 0.3},
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][0].a > 0))
+        self.assertTrue(self.state._anim_thread is not None and self.state._anim_thread.is_alive())
+
+        # Desconectar USB no debe matar _anim_thread
+        self.transport.unplug_and_lose_ram()
+        self.state.refresh_status()
+        time.sleep(0.15)
+        self.assertTrue(self.state._anim_thread.is_alive())
+
+        # Reconectar y restaurar RAM de animaciones sin escribir EEPROM
+        self.transport.replug_usb()
+        st, _ = _http_post_json(self.port, "/api/reconnect", {})
+        self.assertEqual(st, 200)
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][0].a > 0))
+        self.assertEqual(self.transport.eeprom_saves, 0)
 
 
 if __name__ == "__main__":

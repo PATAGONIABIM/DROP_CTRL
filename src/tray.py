@@ -47,6 +47,8 @@ ID_STATUS_INFO = 1010
 ID_RECONNECT = 1020
 ID_STOP_OVERLAY = 1021
 ID_TOGGLE_AUTOSTART = 1022
+ID_TOGGLE_TOUCH_REACTIVE = 1023
+ID_STOP_ANIMATIONS = 1024
 ID_HIDE_TRAY = 1098
 ID_EXIT = 1099
 
@@ -326,6 +328,8 @@ class Win32TrayIcon:
         on_stop_overlay: Callable[[], Any],
         on_exit: Callable[[], Any],
         on_toggle_autostart: Callable[[], Any] | None = None,
+        on_toggle_touch_reactive: Callable[[], Any] | None = None,
+        on_stop_animations: Callable[[], Any] | None = None,
         on_hide_tray: Callable[[], Any] | None = None,
     ) -> None:
         self._base_url = base_url.rstrip("/")
@@ -334,6 +338,8 @@ class Win32TrayIcon:
         self._on_stop_overlay = on_stop_overlay
         self._on_exit = on_exit
         self._on_toggle_autostart = on_toggle_autostart
+        self._on_toggle_touch_reactive = on_toggle_touch_reactive
+        self._on_stop_animations = on_stop_animations
         self._on_hide_tray = on_hide_tray
 
         self._lock = threading.Lock()
@@ -387,6 +393,10 @@ class Win32TrayIcon:
                     user32.PostMessageW(hwnd, WM_TRAY_REFRESH, 0, 0)
                 except OSError:
                     pass
+
+    def update_state(self, status: dict[str, Any] | None = None) -> None:
+        """Alias para refrescar estado e icono de bandeja sin bloquear el llamador."""
+        self.notify_status_changed(status)
 
     def _run_async_action(self, fn: Callable[[], Any]) -> None:
         def _runner() -> None:
@@ -452,6 +462,22 @@ class Win32TrayIcon:
                 user32.AppendMenuW(hmenu, MF_STRING | MF_GRAYED, ID_STATUS_INFO, format_tray_status_menu_text(st))
                 user32.AppendMenuW(hmenu, MF_STRING, ID_RECONNECT, "Reconectar Teclado USB")
                 user32.AppendMenuW(hmenu, MF_STRING, ID_STOP_OVERLAY, "Detener Overlay RAM (Restaurar)")
+                if self._on_toggle_touch_reactive is not None:
+                    anim_info = (st or {}).get("animations") or {}
+                    touch_on = bool(
+                        (st or {}).get(
+                            "touch_reactive_enabled",
+                            anim_info.get("touch_reactive_enabled", True),
+                        )
+                    )
+                    touch_txt = (
+                        "Desactivar Tacto Hibrido (WM_INPUT)"
+                        if touch_on
+                        else "Activar Tacto Hibrido (WM_INPUT)"
+                    )
+                    user32.AppendMenuW(hmenu, MF_STRING, ID_TOGGLE_TOUCH_REACTIVE, touch_txt)
+                if self._on_stop_animations is not None:
+                    user32.AppendMenuW(hmenu, MF_STRING, ID_STOP_ANIMATIONS, "Detener Animaciones RAM")
                 if self._on_toggle_autostart is not None:
                     sys_info = (st or {}).get("system") or {}
                     auto_on = bool(sys_info.get("autostart_installed", False))
@@ -491,6 +517,12 @@ class Win32TrayIcon:
                 self._run_async_action(self._on_reconnect)
             elif cmd_id == ID_STOP_OVERLAY:
                 self._run_async_action(self._on_stop_overlay)
+            elif cmd_id == ID_TOGGLE_TOUCH_REACTIVE:
+                if self._on_toggle_touch_reactive is not None:
+                    self._run_async_action(self._on_toggle_touch_reactive)
+            elif cmd_id == ID_STOP_ANIMATIONS:
+                if self._on_stop_animations is not None:
+                    self._run_async_action(self._on_stop_animations)
             elif cmd_id == ID_TOGGLE_AUTOSTART:
                 if self._on_toggle_autostart is not None:
                     self._run_async_action(self._on_toggle_autostart)
