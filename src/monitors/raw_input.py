@@ -344,92 +344,101 @@ class _HIDP_CAPS(ctypes.Structure):
     ]
 
 
+_WIN32_LOCK = threading.Lock()
+_WIN32_LIBS: tuple[Any, Any, Any] | None = None
+
+
 def _setup_win32() -> tuple[Any, Any, Any] | None:
     if sys.platform != "win32":
         return None
-    user32 = ctypes.windll.user32
-    kernel32 = ctypes.windll.kernel32
-    hid = ctypes.windll.hid
+    global _WIN32_LIBS
+    with _WIN32_LOCK:
+        if _WIN32_LIBS is not None:
+            return _WIN32_LIBS
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        hid = ctypes.WinDLL("hid", use_last_error=True)
 
-    kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
-    kernel32.GetModuleHandleW.restype = wintypes.HMODULE
+        kernel32.GetModuleHandleW.argtypes = [wintypes.LPCWSTR]
+        kernel32.GetModuleHandleW.restype = wintypes.HMODULE
 
-    user32.RegisterClassExW.argtypes = [ctypes.POINTER(_WNDCLASSEXW)]
-    user32.RegisterClassExW.restype = wintypes.ATOM
-    user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
-    user32.UnregisterClassW.restype = wintypes.BOOL
+        user32.RegisterClassExW.argtypes = [ctypes.POINTER(_WNDCLASSEXW)]
+        user32.RegisterClassExW.restype = wintypes.ATOM
+        user32.UnregisterClassW.argtypes = [wintypes.LPCWSTR, wintypes.HINSTANCE]
+        user32.UnregisterClassW.restype = wintypes.BOOL
 
-    user32.CreateWindowExW.argtypes = [
-        wintypes.DWORD,
-        wintypes.LPCWSTR,
-        wintypes.LPCWSTR,
-        wintypes.DWORD,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        ctypes.c_int,
-        wintypes.HWND,
-        wintypes.HMENU,
-        wintypes.HINSTANCE,
-        wintypes.LPVOID,
-    ]
-    user32.CreateWindowExW.restype = wintypes.HWND
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.HWND,
+            wintypes.HMENU,
+            wintypes.HINSTANCE,
+            wintypes.LPVOID,
+        ]
+        user32.CreateWindowExW.restype = wintypes.HWND
 
-    user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    user32.DefWindowProcW.restype = LRESULT
-    user32.DestroyWindow.argtypes = [wintypes.HWND]
-    user32.DestroyWindow.restype = wintypes.BOOL
-    user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
-    user32.PostMessageW.restype = wintypes.BOOL
-    user32.PostQuitMessage.argtypes = [ctypes.c_int]
-    user32.PostQuitMessage.restype = None
+        user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.DefWindowProcW.restype = LRESULT
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.DestroyWindow.restype = wintypes.BOOL
+        user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+        user32.PostMessageW.restype = wintypes.BOOL
+        user32.PostQuitMessage.argtypes = [ctypes.c_int]
+        user32.PostQuitMessage.restype = None
 
-    user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
-    user32.GetMessageW.restype = ctypes.c_int
-    user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
-    user32.TranslateMessage.restype = wintypes.BOOL
-    user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
-    user32.DispatchMessageW.restype = LRESULT
+        user32.GetMessageW.argtypes = [ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT]
+        user32.GetMessageW.restype = ctypes.c_int
+        user32.TranslateMessage.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.TranslateMessage.restype = wintypes.BOOL
+        user32.DispatchMessageW.argtypes = [ctypes.POINTER(wintypes.MSG)]
+        user32.DispatchMessageW.restype = LRESULT
 
-    user32.RegisterRawInputDevices.argtypes = [
-        ctypes.POINTER(_RAWINPUTDEVICE),
-        wintypes.UINT,
-        wintypes.UINT,
-    ]
-    user32.RegisterRawInputDevices.restype = wintypes.BOOL
-    user32.GetRawInputData.argtypes = [
-        wintypes.HANDLE,
-        wintypes.UINT,
-        wintypes.LPVOID,
-        ctypes.POINTER(wintypes.UINT),
-        wintypes.UINT,
-    ]
-    user32.GetRawInputData.restype = wintypes.UINT
-    user32.GetRawInputDeviceInfoW.argtypes = [
-        wintypes.HANDLE,
-        wintypes.UINT,
-        wintypes.LPVOID,
-        ctypes.POINTER(wintypes.UINT),
-    ]
-    user32.GetRawInputDeviceInfoW.restype = wintypes.UINT
+        user32.RegisterRawInputDevices.argtypes = [
+            ctypes.POINTER(_RAWINPUTDEVICE),
+            wintypes.UINT,
+            wintypes.UINT,
+        ]
+        user32.RegisterRawInputDevices.restype = wintypes.BOOL
+        user32.GetRawInputData.argtypes = [
+            wintypes.HANDLE,
+            wintypes.UINT,
+            wintypes.LPVOID,
+            ctypes.POINTER(wintypes.UINT),
+            wintypes.UINT,
+        ]
+        user32.GetRawInputData.restype = wintypes.UINT
+        user32.GetRawInputDeviceInfoW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.UINT,
+            wintypes.LPVOID,
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        user32.GetRawInputDeviceInfoW.restype = wintypes.UINT
 
-    hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HIDP_CAPS)]
-    hid.HidP_GetCaps.restype = ctypes.c_long
-    hid.HidP_MaxUsageListLength.argtypes = [ctypes.c_int, wintypes.USHORT, ctypes.c_void_p]
-    hid.HidP_MaxUsageListLength.restype = wintypes.ULONG
-    hid.HidP_GetUsages.argtypes = [
-        ctypes.c_int,
-        wintypes.USHORT,
-        wintypes.USHORT,
-        ctypes.POINTER(wintypes.USHORT),
-        ctypes.POINTER(wintypes.ULONG),
-        ctypes.c_void_p,
-        ctypes.c_void_p,
-        wintypes.ULONG,
-    ]
-    hid.HidP_GetUsages.restype = ctypes.c_long
+        hid.HidP_GetCaps.argtypes = [ctypes.c_void_p, ctypes.POINTER(_HIDP_CAPS)]
+        hid.HidP_GetCaps.restype = ctypes.c_long
+        hid.HidP_MaxUsageListLength.argtypes = [ctypes.c_int, wintypes.USHORT, ctypes.c_void_p]
+        hid.HidP_MaxUsageListLength.restype = wintypes.ULONG
+        hid.HidP_GetUsages.argtypes = [
+            ctypes.c_int,
+            wintypes.USHORT,
+            wintypes.USHORT,
+            ctypes.POINTER(wintypes.USHORT),
+            ctypes.POINTER(wintypes.ULONG),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.ULONG,
+        ]
+        hid.HidP_GetUsages.restype = ctypes.c_long
 
-    return user32, kernel32, hid
+        _WIN32_LIBS = (user32, kernel32, hid)
+        return _WIN32_LIBS
 
 
 class DropCtrlRawInputMonitor:
@@ -446,7 +455,7 @@ class DropCtrlRawInputMonitor:
         self._pressed_leds: set[int] = set()
         self._pressed_consumer_usages: set[int] = set()
         self._device_filter_cache: dict[int, bool] = {}
-        self._preparsed_cache: dict[int, tuple[Any, int, int]] = {}
+        self._preparsed_cache: dict[int, tuple[Any | None, int, int]] = {}
 
     @property
     def device_filter(self) -> str:
@@ -454,7 +463,9 @@ class DropCtrlRawInputMonitor:
 
     @property
     def is_running(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        with self._lock:
+            thread = self._thread
+        return thread is not None and thread.is_alive()
 
     def _emit_event(self, event: RawKeyEvent) -> None:
         try:
@@ -588,7 +599,8 @@ class DropCtrlRawInputMonitor:
     def _is_drop_device_handle(self, user32: Any, hdevice: int) -> bool:
         if hdevice <= 0:
             return False
-        cached = self._device_filter_cache.get(hdevice)
+        with self._state_lock:
+            cached = self._device_filter_cache.get(hdevice)
         if cached is not None:
             return cached
 
@@ -599,19 +611,22 @@ class DropCtrlRawInputMonitor:
             None,
             ctypes.byref(char_count),
         )
-        matched = False
-        if res != 0xFFFFFFFF and char_count.value > 0:
-            buf = ctypes.create_unicode_buffer(char_count.value)
-            res2 = user32.GetRawInputDeviceInfoW(
-                wintypes.HANDLE(hdevice),
-                RIDI_DEVICENAME,
-                buf,
-                ctypes.byref(char_count),
-            )
-            if res2 != 0xFFFFFFFF:
-                matched = is_drop_ctrl_device_name(buf.value)
+        if res == 0xFFFFFFFF or char_count.value == 0:
+            return False
 
-        self._device_filter_cache[hdevice] = matched
+        buf = ctypes.create_unicode_buffer(char_count.value)
+        res2 = user32.GetRawInputDeviceInfoW(
+            wintypes.HANDLE(hdevice),
+            RIDI_DEVICENAME,
+            buf,
+            ctypes.byref(char_count),
+        )
+        if res2 == 0xFFFFFFFF:
+            return False
+
+        matched = is_drop_ctrl_device_name(buf.value)
+        with self._state_lock:
+            self._device_filter_cache[hdevice] = matched
         return matched
 
     def _get_consumer_hid_preparsed(
@@ -620,9 +635,13 @@ class DropCtrlRawInputMonitor:
         hid: Any,
         hdevice: int,
     ) -> tuple[Any, int, int] | None:
-        cached = self._preparsed_cache.get(hdevice)
+        with self._state_lock:
+            cached = self._preparsed_cache.get(hdevice)
         if cached is not None:
-            return cached if cached[1] == HID_USAGE_PAGE_CONSUMER else None
+            buf, usage_page, max_len = cached
+            if buf is not None and usage_page == HID_USAGE_PAGE_CONSUMER:
+                return (buf, usage_page, max_len)
+            return None
 
         byte_count = wintypes.UINT(0)
         res = user32.GetRawInputDeviceInfoW(
@@ -650,12 +669,16 @@ class DropCtrlRawInputMonitor:
             return None
 
         usage_page = int(caps.UsagePage)
-        max_len = 0
         if usage_page == HID_USAGE_PAGE_CONSUMER:
             max_len = int(hid.HidP_MaxUsageListLength(_HIDP_INPUT, HID_USAGE_PAGE_CONSUMER, preparsed_ptr))
-        entry = (preparsed_buf, usage_page, max_len)
-        self._preparsed_cache[hdevice] = entry
-        return entry if usage_page == HID_USAGE_PAGE_CONSUMER else None
+            entry: tuple[Any | None, int, int] = (preparsed_buf, usage_page, max_len)
+            with self._state_lock:
+                self._preparsed_cache[hdevice] = entry
+            return (preparsed_buf, usage_page, max_len)
+
+        with self._state_lock:
+            self._preparsed_cache[hdevice] = (None, usage_page, 0)
+        return None
 
     def _process_raw_input_message(self, user32: Any, hid: Any, lparam: int) -> None:
         if self._stop_event.is_set():
@@ -794,6 +817,7 @@ class DropCtrlRawInputMonitor:
 
         atom = user32.RegisterClassExW(ctypes.byref(wc))
         if not atom:
+            self._wndproc_ref = None
             ready.set()
             return
 
@@ -877,6 +901,7 @@ class DropCtrlRawInputMonitor:
         self._stop_event.set()
         with self._lock:
             hwnd = self._hwnd
+            thread = self._thread
         if hwnd and sys.platform == "win32":
             win32 = _setup_win32()
             if win32 is not None:
@@ -885,8 +910,9 @@ class DropCtrlRawInputMonitor:
                     user32.PostMessageW(hwnd, WM_CLOSE, 0, 0)
                 except OSError:
                     pass
-        thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.5)
-        self._thread = None
+        with self._lock:
+            if self._thread is thread:
+                self._thread = None
         self._clear_runtime_state()

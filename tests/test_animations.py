@@ -43,6 +43,7 @@ from src.monitors.raw_input import (  # noqa: E402
     is_volume_control_vkey,
     map_raw_keyboard_to_led,
 )
+from src.monitors.usb_watcher import UsbDeviceWatcher  # noqa: E402
 from src.xap_hid import KEY_LED_COUNT, KEY_LED_INDEX, LED_COUNT, LED_REGIONS, RgbaPixel  # noqa: E402
 
 
@@ -872,6 +873,67 @@ class TestRawInputFilterAndMapping(unittest.TestCase):
         mon.handle_decoded_keyboard(True, 0x1E, 0, ord("A"), 200.0)
         self.assertEqual(len(received), 1)
         self.assertEqual(received[0].led_index, 51)
+
+    @unittest.skipUnless(sys.platform == "win32", "Win32 HWND message loop test requires Windows")
+    def test_coexists_with_usb_watcher_without_windll_collision(self) -> None:
+        for watcher_first in (True, False):
+            watcher = UsbDeviceWatcher(on_usb_event=lambda _ev: None)
+            mon = DropCtrlRawInputMonitor(on_event=lambda _ev: None)
+            try:
+                if watcher_first:
+                    watcher.start()
+                    mon.start()
+                else:
+                    mon.start()
+                    watcher.start()
+                self.assertTrue(watcher.is_running)
+                self.assertTrue(mon.is_running)
+                self.assertIsNotNone(watcher._hwnd)
+                self.assertIsNotNone(mon._hwnd)
+            finally:
+                mon.stop()
+                watcher.stop()
+                self.assertFalse(mon.is_running)
+                self.assertFalse(watcher.is_running)
+
+    def test_device_cache_failure_and_non_consumer_preparsed(self) -> None:
+        from src.monitors.raw_input import _HIDP_STATUS_SUCCESS, RIDI_DEVICENAME, RIDI_PREPARSEDDATA
+
+        class _FakeUser32:
+            def __init__(self, fail_second_devname: bool = False) -> None:
+                self.fail_second_devname = fail_second_devname
+
+            def GetRawInputDeviceInfoW(self, _hdev, command, pdata, pcbsize):
+                size_obj = pcbsize._obj if hasattr(pcbsize, "_obj") else pcbsize
+                if command == RIDI_DEVICENAME:
+                    if pdata is None:
+                        if not self.fail_second_devname:
+                            return 0xFFFFFFFF
+                        size_obj.value = 32
+                        return 0
+                    return 0xFFFFFFFF
+                if command == RIDI_PREPARSEDDATA:
+                    if pdata is None:
+                        size_obj.value = 16
+                        return 0
+                    return 16
+                return 0xFFFFFFFF
+
+        class _FakeHid:
+            def HidP_GetCaps(self, _preparsed, caps_ref):
+                caps_obj = caps_ref._obj if hasattr(caps_ref, "_obj") else caps_ref
+                caps_obj.UsagePage = 0x01
+                return _HIDP_STATUS_SUCCESS
+
+        mon = DropCtrlRawInputMonitor(on_event=lambda _ev: None)
+        self.assertFalse(mon._is_drop_device_handle(_FakeUser32(fail_second_devname=False), 1234))
+        self.assertNotIn(1234, mon._device_filter_cache)
+        self.assertFalse(mon._is_drop_device_handle(_FakeUser32(fail_second_devname=True), 1235))
+        self.assertNotIn(1235, mon._device_filter_cache)
+
+        fake_hid = _FakeHid()
+        self.assertIsNone(mon._get_consumer_hid_preparsed(_FakeUser32(), fake_hid, 5678))
+        self.assertEqual(mon._preparsed_cache.get(5678), (None, 0x01, 0))
 
 
 if __name__ == "__main__":
