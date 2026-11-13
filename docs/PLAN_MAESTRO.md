@@ -1,0 +1,152 @@
+# Plan Maestro: CTRL-Studio (Drop CTRL v2 Lighting & Automation Suite)
+
+> ### Reglas Obligatorias de Continuidad, Arquitectura y Despliegue:
+>
+> 1. **Actualización Obligatoria de Documentación (Documento Vivo)**:
+>    - Se deben actualizar obligatoriamente las secciones de **Bitácora de Progreso** y **Hallazgos Importantes** al concluir con éxito cada una de las etapas del plan.
+>    - El plan no es un artefacto estático: es un documento vivo que evoluciona, registra impedimentos resueltos, índices LED físicos verificados, particularidades HID/Windows y nuevos requerimientos surgidos durante cada sesión de trabajo.
+>
+> 2. **Arquitectura Desacoplada y Homogeneidad Estricta**:
+>    - Cada módulo o vista se divide obligatoriamente en tres capas desacopladas:
+>      - **Capa de Presentación / Entrada Semántica**: Un archivo HTML independiente por función en `web/` (`index.html`, `lighting.html`, `profiles.html`, `alerts.html`, `whatsapp.html`, `brightness.html`).
+>      - **Capa de Estilos Compartida (`web/style.css`)**: Archivo único central bajo el sistema visual **Editorial Monocromático Barlow**. Queda prohibido duplicar hojas CSS dispersas o usar estilos inline decorativos.
+>      - **Capa de Lógica Central Compartida (`web/core.js` y `src/`)**: Funciones únicas reutilizables de transporte HTTP/SSE, cancelación `AbortController`, mapeo de los `119` LEDs, composición de capas y exportación JSON.
+>    - **Estandarización Rigurosa de Identificadores y Clases**: Todas las vistas compartirán exactamente `.container`, `.topbar`, `.card`, `.stat-card`, `.stat-val`, `.table-container`, `.kbd-grid`, `.btn`, `.badge-status`, `#deviceStatus`, `#btnApply`, `#btnStop`, `#logBody`, `#statLeds`, `#statMaxPwm`.
+>
+> 3. **Regeneración de Herramientas de Análisis y Grafos (Auditoría Técnica Previa)**:
+>    - Al contar con `graphify` (`python -m graphify update .`) y scripts de verificación en el entorno, es **obligatorio ejecutar la actualización del grafo y las pruebas de la etapa sin errores antes de realizar el `git push`** al concluir cada etapa.
+>
+> 4. **Sincronización Git Obligatoria y Atómica (`git push` por etapa)**:
+>    - Por cada etapa concluida y verificada con éxito, se realizará commit descriptivo y `git push origin main` inmediato, sin acumular múltiples etapas.
+>
+> 5. **Cadencia de Incorporación Controlada (1 Módulo por Sesión)**:
+>    - Cada nuevo módulo o integración se implementará y verificará en hardware real a razón de **uno por sesión de trabajo** antes de pasar al siguiente.
+>
+> 6. **Seguridad Estricta de Credenciales, Privacidad y Pruebas Seguras**:
+>    - Nunca almacenar credenciales, tokens ni contenido privado de chats en código fuente o Git.
+>    - Usar `.env` local (ignorado en `.gitignore`) sincronizado con `.env.example` y validado con `scripts/test_env_config.py`.
+>    - El monitor de WhatsApp leerá solo contadores/identificadores de aplicación en RAM, sin guardar cuerpos de mensajes en disco.
+>
+> 7. **Diagnóstico Preciso y de Bajo Consumo**:
+>    - Todo cambio dinámico por programa activo o notificación se enviará **exclusivamente a RAM** (`SetMultipleRGBOverlayLEDs`) usando *diff* incremental, sin desgastar la EEPROM (`SaveRGBOverlay` queda reservado al botón manual de guardado). Los monitores usarán eventos Win32 o intervalos ligeros.
+>
+> 8. **Aislamiento de Red y Puente Local Seguro sin Dependencias Pesadas**:
+>    - La comunicación HID con `mi_02` (`0xFF51/0x0058`) y la observación del SO correrán en un micro-puente local (`src/bridge_server.py`) basado en biblioteca estándar de Python en `127.0.0.1`, lanzado con `INICIAR_CTRL_STUDIO.bat`.
+
+---
+
+## Descripción del Proyecto y Arquitectura
+
+**CTRL-Studio** es un sistema local desacoplado de gestión, edición visual e iluminación reactiva en tiempo real para el teclado **Drop CTRL v2**, diseñado para subsanar las carencias del configurador oficial de Drop y convertir el teclado en un indicador contextual de aplicaciones activas, estado de procesos del sistema y notificaciones pendientes de WhatsApp.
+
+### Características y Especificaciones de la Aplicación:
+- **Naturaleza del Sistema**: Aplicación web local + demonio Python estándar (`src/`) desacoplados en vistas semánticas (`web/*.html`), estilos compartidos (`web/style.css`), núcleo cliente (`web/core.js`) y drivers nativos (`ctypes` Win32 HID/WinEvent + WinRT).
+- **Mecanismo de Ejecución Rápida**: Lanzador `INICIAR_CTRL_STUDIO.bat` que inicia el puente local en loopback y abre `web/index.html` sin dependencias pesadas.
+- **Diagnóstico Preciso y de Bajo Consumo**: Comandos read-only XAP (`0x00/0x01/0x02/0x06`), lotes de hasta `11` LEDs en `57 B` sobre RAM y hooks Win32 guiados por eventos.
+- **Sistema Visual y Conceptual**: Rigor editorial impreso, tipografía **Barlow / Barlow Mono**, escala monocromática de alto contraste y cero relleno visual (*anti AI slop*), reservando el color RGB estrictamente al mapa de `119` LEDs del teclado.
+
+---
+
+## 1. Diagnóstico Técnico y de Diseño Inicial
+
+### 1.1 Estado del Repositorio y Hardware Inicial
+- **Ubicación de trabajo**: `d:\DROP_CTRL` (referencia original en `docs/plantilla.md`).
+- **Dispositivo detectado en vivo (lectura 0 escrituras)**:
+  - `Drop Inc. CTRL v2` (`VID=0x359B`, `PID=0x0009`, `Ver=0x0200`).
+  - Interfaz HID XAP (`mi_02`): `usagePage=0xFF51` (`65361`), `usage=0x0058` (`88`), `in=65 B`, `out=65 B`, `feat=0 B`.
+  - Estado inicial leído antes del upgrade a `1.1.0`: `XAP 0.3.0`, `QMK 0.20.8`, `ConfigBlob 1615 B` (`STM32F303`, `tinyuf2`, matriz `8x11`, `IS31FL3733`, `max_brightness: 191`), `Keyboard Caps = 0x1F` (solo rutas `0..4`, sin `RGBOverlay`), `Lighting Caps = 0x12` (`RGB Matrix Caps = 0x3E`, modo actual `22 Raindrops`, `val=191`).
+
+### 1.2 Diagnóstico de Usabilidad ("Por Qué No Se Pueden Setear Teclas en Drop Configurator")
+1. **UI sin soporte por tecla ni global directo**: `CustomizeLighting/index.tsx` y `LayerOptions.tsx` solo exponen override global por capa (`SetRGBLayer` en todas las teclas juntas), sin selector por tecla (`87` teclas + `32` underglow) ni control directo de `Lighting 0x06.0x04`.
+2. **Desbloqueo físico obligatorio en JS**: `UnlockBanner.tsx` y `packages/main/dist/index.mjs` exigen mantener/pulsar `ESC` (`[0,0]`) durante hasta `5 s` con caducidad a `60 s` antes de permitir editar iluminación, pese a que el firmware no exige bit seguro en esas rutas.
+3. **Funcionalidad oculta en el firmware `1.1.0` oficial**: `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` ya implementa `RGBOverlay` (`0x02` rutas `5..12, 15`) para los `119` LEDs con mezcla alfa, pero el configurador oficial ni expone sus rutas en IPC ni incluye UI para editarlas, además de que el teclado viene con `0.20.8` de fábrica.
+
+### 1.3 Diagnóstico de Código y Particularidades Técnicas Heredadas
+1. **Estado desincronizado en `CustomizeLighting/index.tsx`**: Uso de `useState` inicializado al montar + `throttle(..., 250)` en `useCallback(..., [])`.
+2. **Lista blanca incompleta en `packages/main/dist/index.mjs`**: Faltan rutas `5..12, 15` (`RGBOverlay`) y rutas `2..5` de `Lighting -> RGB Matrix (0x06.0x04)`.
+3. **Consumo innecesario de Electron (~100+ MB)**: Reemplazable por micro-puente Python stdlib (`ctypes` + `ThreadingHTTPServer`) + navegador local.
+
+---
+
+## 2. Hallazgos Importantes
+
+> *Sección viva actualizada tras completar cada etapa.*
+
+1. **[Protocolo `RGBOverlay` (`drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2`)]**:
+   - Subsistema `Keyboard (0x02)` agrega rutas `5` (`GetRGBOverlayEnabled`), `6` (`SetRGBOverlayEnabled`), `7` (`GetRGBOverlayLayerEnable`), `8` (`SetRGBOverlayLayerEnable`), `9` (`GetRGBOverlayLED`), `10` (`SetRGBOverlayLED`), `11` (`GetMultipleRGBOverlayLEDs`), `12` (`SetMultipleRGBOverlayLEDs`: paquete fijo de `57 B` `[layer, count<=11, idx[11], rgba[44]]`), `15` (`SaveRGBOverlay` -> EEPROM `3817 B`).
+   - Blending por canal `alpha`: `0` transparente (pasa animación base), `255` sólido directo, `1..254` mezcla sobre framebuffer vivo (`(alpha * overlay + (255-alpha) * base) >> 8`).
+2. **[Cero Bloqueo `ESC` Necesario en Firmware]**:
+   - Desensamblado `0x0800998E..0x080099AE` y tabla `0x0800FF30..0x08010040`: las rutas de iluminación (`0x06.0x04.*`) y `RGBLayer`/`RGBOverlay` (`0x02` `2..17`) llevan `flags = 0x02` (sin bit `0x08` SECURE). Automatización en segundo plano funciona sin pedir `ESC`.
+3. **[Diagnóstico Completo de Brillo Máximo: Hardware vs Software]**:
+   - **IS31FL3733 (`0x0800939E`)**: Ya corre a corriente global máxima `GCC = 0xFF` (`255`).
+   - **Doble recorte en modos HSV de fábrica**: `rgb_matrix_sethsv` (`0x0800913A`) y `SetRGBLayer` (`0x0800474A`) capan `VAL <= 191 (0xBF)`, y `hsv_to_rgb` (`0x08006C34`) aplica la curva `CIE1931` (`0x0800FDB4`) donde **`tbl[191] = 123` (`48.2%` PWM lineal)**.
+   - **Boost por Software `255 PWM` (`2.07x`) sin firmware custom**: `RGBOverlay` con `alpha = 0xFF` llama directo a `is31fl3733_set_color` (`0x080093CC`) escribiendo `(r, g, b)` `0..255` sin recorte `191` y sin atenuación `CIE1931`. Incluye resguardo de presupuesto eléctrico por riesgo de sobrepasar `500 mA` en puertos USB 2.0 si los `119` LEDs están en blanco puro `(255,255,255)`.
+4. **[Notificaciones WhatsApp y Procesos OS (Verificado)]**:
+   - Paquete detectado: `5319275A.WhatsAppDesktop_cv1g1gvanyjgm` (`WhatsApp.Root`).
+   - WinRT `UserNotificationListener` respondió `AccessStatus=Allowed` sin permisos Admin, y `wpndatabase.db` registra el handler ID `178` (`5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App`).
+5. **[Herramientas del Entorno Verificadas en Etapa 0]**:
+   - `scripts/test_env_config.py`: Valida `.gitignore` (`.env`), `.env.example`, rutas UF2 y rangos seguros de potencia sin exponer tokens.
+   - `scripts/probe_xap_readonly.py`: Probado en vivo sin dependencias externas usando Win32 Overlapped HID (`ctypes`); detectó `Drop Inc. CTRL v2`, `XAP 0.3.0`, `QMK 0.20.8`, `119 LEDs`, `max_brightness=191`, `KeyboardCaps=0x1f` (confirmando ausencia de `RGBOverlay` hasta actualizar a `1.1.0`).
+   - `scripts/flash_stock_1_1_0.py --check-only`: Confirmó presencia e integridad `SHA-256` (`ec2a7318...`) de `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` (`109,568 B`).
+   - `python -m graphify update .`: Operativo sobre Python (`83` nodos, `106` aristas, `8` comunidades generadas en `graphify-out/`).
+
+---
+
+## 3. Sistema de Diseño Editorial Monocromático (Reglas para `web/style.css`)
+
+```
++-----------------------------------------------------------------------+
+| NORMAS DE ESTILO DEL PROYECTO (EDITORIAL MONOCROMATICO EN STYLE.CSS)  |
++-----------------------------------------------------------------------+
+| 1. Tipografia       | Barlow (300..700) en UI; Barlow Mono en datos   |
+|                     | tecnicos, indices LED, RGB, PIDs y rutas XAP.   |
+| 2. Color            | Monocromatico (#ffffff / #f8f8f6 / #111 / #555).|
+|                     | Color RGB permitido unicamente en las celdas de |
+|                     | los 119 LEDs y swatch del selector de color.    |
+| 3. Composicion      | Tablas tecnicas con filetes 1px, box-shadow:none|
+|                     | backdrop-filter:none, border-radius <= 2px.     |
+| 4. Iconografia      | Cero emojis/iconos decorativos; estados en caja |
+|                     | alta: [CONECTADO], [ACTIVO], [ALERTA], [BOOST]. |
++-----------------------------------------------------------------------+
+```
+
+---
+
+## 4. Plan de Trabajo en Etapas
+
+- **Etapa 0 (EN PROGRESO)**: Inicialización Git, estructura desacoplada, `.env.example`, `scripts/test_env_config.py`, `scripts/probe_xap_readonly.py`, `scripts/flash_stock_1_1_0.py` y upgrade a firmware `1.1.0`.
+- **Etapa 1**: Driver HID/XAP en Python estándar (`src/xap_hid.py`) + smoke test en RAM.
+- **Etapa 2**: Puente HTTP/SSE local (`src/bridge_server.py`) + `web/style.css` + `web/core.js` + Hub `web/index.html`.
+- **Etapa 3**: Editor visual `119` LEDs + modo Boost `255` PWM + Power Budget Guard (`web/lighting.html`, `web/brightness.html`, `src/compositor.py`).
+- **Etapa 4**: Motor de perfiles automáticos por ventana activa (`src/monitors/window_monitor.py`, `web/profiles.html`).
+- **Etapa 5**: Monitor de procesos finalizados, acción requerida y webhook `/api/notify` (`src/monitors/process_monitor.py`, `web/alerts.html`).
+- **Etapa 6**: Monitor nativo WhatsApp Desktop vía WinRT + fallback SQLite RO (`src/monitors/whatsapp_monitor.py`, `web/whatsapp.html`).
+- **Etapa 7**: Lanzador `INICIAR_CTRL_STUDIO.bat`, autoarranque silencioso, reconexión USB automática y E2E.
+- **Etapa 8 (Opcional)**: Firmware QMK custom con `RGB_MATRIX_MAXIMUM_BRIGHTNESS 255` para animaciones autónomas sin PC.
+
+---
+
+## 5. Bitácora de Progreso
+
+| Etapa | Módulo / Componente | Archivo Estructura | Archivos Compartidos | Estado | Notas / Resultados |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Diagnóstico y Plan** | Ingeniería Inversa + Plan | `docs/PLAN_MAESTRO.md` | - | **COMPLETADO** | Auditoría completa `app.asar`, firmware `0.20.8`/`1.1.0`/`via`/`vial`, `IS31FL3733`, WinRT WhatsApp. |
+| **Etapa 0** | Bootstrap + Upgrade `1.1.0` | `src/config.py`, `scripts/*.py` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **EN PROGRESO** | Repo local, sonda XAP stdlib (`probe_xap_readonly.py`), test `.env` y verificador UF2 `1.1.0` validados en vivo + `graphify` OK. Pendiente flash físico (`Fn+LCtrl+Backspace`) y `git push` remoto. |
+| **Etapa 1** | Transporte HID/XAP | `src/xap_hid.py` | - | **PENDIENTE** | Driver `mi_02` en RAM y EEPROM. |
+| **Etapa 2** | Puente Local + Hub | `src/bridge_server.py`, `web/index.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Loopback HTTP/SSE + Editorial Barlow. |
+| **Etapa 3** | Editor 119-LEDs + Boost | `web/lighting.html`, `web/brightness.html`, `src/compositor.py` | `web/style.css`, `web/core.js` | **PENDIENTE** | Mapa interactivo + `255 PWM` + Power Guard. |
+| **Etapa 4** | Perfiles por Programa | `src/monitors/window_monitor.py`, `web/profiles.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Hook foco ventana Windows. |
+| **Etapa 5** | Procesos y Acción Req. | `src/monitors/process_monitor.py`, `web/alerts.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Procesos + diálogos + webhook `/api/notify`. |
+| **Etapa 6** | Monitor WhatsApp | `src/monitors/whatsapp_monitor.py`, `web/whatsapp.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | WinRT Toast Listener + fallback RO. |
+| **Etapa 7** | Lanzador y Reconexión | `INICIAR_CTRL_STUDIO.bat`, `scripts/install_autostart.ps1` | `web/style.css`, `web/core.js` | **PENDIENTE** | Bandeja + reconexión automática USB. |
+| **Etapa 8 (Opc.)** | Firmware QMK `255` HSV | `.uf2` custom | - | **PENDIENTE** | Solo si se requiere >191 sin PC. |
+
+*(Estados válidos: `COMPLETADO`, `EN PROGRESO`, `PENDIENTE`, `BLOQUEADO`)*
+
+### Control de Tareas Detallado:
+- [x] Definir plan maestro desacoplado en `docs/PLAN_MAESTRO.md`.
+- [x] Inicializar repositorio Git local en `d:\DROP_CTRL` (`main`), `.gitignore` y `.env.example`.
+- [x] Verificar `.env` / configuración con `scripts/test_env_config.py`.
+- [x] Validar lectura HID/XAP en vivo sin escrituras con `scripts/probe_xap_readonly.py`.
+- [ ] Flashear `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` vía `TinyUF2` (`CTRL_V2`) y confirmar `RGBOverlay` activo.
+- [ ] Configurar remoto GitHub y ejecutar `git push origin main` para cerrar Etapa 0.

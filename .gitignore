@@ -1,0 +1,28 @@
+# Entorno y secretos locales
+.env
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# Runtime / Logs / Estado temporal de usuario
+logs/
+*.log
+state_runtime.json
+profiles/*.local.json
+
+# OS / Editores
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Graphify cache y respaldos locales temporales (se versionan graph.json, GRAPH_REPORT.md, graph.html)
+graphify-out/cache/
+graphify-out/2*/
+graphify-out/.graphify_*

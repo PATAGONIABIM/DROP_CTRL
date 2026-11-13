@@ -1,0 +1,44 @@
+{
+  "scripts/flash_stock_1_1_0.py": {
+    "mtime": 1794579581.0867352,
+    "seen": 1794579599.3273838,
+    "ast_hash": "6de5c8f73354ab6e84e317a6c215d578",
+    "semantic_hash": ""
+  },
+  "scripts/probe_xap_readonly.py": {
+    "mtime": 1794579664.3909454,
+    "seen": 1794579676.4719338,
+    "ast_hash": "d0334937f7fc2b9256b4d8fe0127b9bd",
+    "semantic_hash": ""
+  },
+  "scripts/test_env_config.py": {
+    "mtime": 1794579576.724223,
+    "seen": 1794579599.3273838,
+    "ast_hash": "b0bfff120a4a85607cdd457cb24df54d",
+    "semantic_hash": ""
+  },
+  "src/__init__.py": {
+    "mtime": 1794579519.0287127,
+    "seen": 1794579599.3273838,
+    "ast_hash": "f25feb9855de60e3a4c0de5268ade8b8",
+    "semantic_hash": ""
+  },
+  "src/config.py": {
+    "mtime": 1794579520.6511803,
+    "seen": 1794579599.3273838,
+    "ast_hash": "0d8375ba7aa643030d52a9d1cf91d70c",
+    "semantic_hash": ""
+  },
+  "docs/PLAN_MAESTRO.md": {
+    "mtime": 1794579711.0190916,
+    "seen": 1794579722.5367877,
+    "ast_hash": "d9d568a11d22174849e1ab7bc6a4de14",
+    "semantic_hash": ""
+  },
+  "docs/plantilla.md": {
+    "mtime": 1793475675.5141983,
+    "seen": 1794579599.3273838,
+    "ast_hash": "cc4689e101b854918f7a87aef22a45f6",
+    "semantic_hash": ""
+  }
+}
