@@ -26,7 +26,24 @@ from src.animations import (  # noqa: E402
     resolve_target_leds,
     save_animations_store,
 )
-from src.xap_hid import KEY_LED_COUNT, LED_COUNT, LED_REGIONS, RgbaPixel  # noqa: E402
+from src.monitors.raw_input import (  # noqa: E402
+    HID_USAGE_CONSUMER_MUTE,
+    HID_USAGE_CONSUMER_VOLUME_DOWN,
+    HID_USAGE_CONSUMER_VOLUME_UP,
+    HID_USAGE_PAGE_CONSUMER,
+    RI_KEY_BREAK,
+    RI_KEY_E0,
+    RI_KEY_E1,
+    VK_VOLUME_DOWN,
+    VK_VOLUME_MUTE,
+    VK_VOLUME_UP,
+    DropCtrlRawInputMonitor,
+    RawKeyEvent,
+    is_drop_ctrl_device_name,
+    is_volume_control_vkey,
+    map_raw_keyboard_to_led,
+)
+from src.xap_hid import KEY_LED_COUNT, KEY_LED_INDEX, LED_COUNT, LED_REGIONS, RgbaPixel  # noqa: E402
 
 
 class TestAnimationEngineMathAndModels(unittest.TestCase):
@@ -663,6 +680,198 @@ class TestAnimationEngineExtended(unittest.TestCase):
                 target.write_text(bad_text, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     load_animations_store(root)
+
+
+class TestRawInputFilterAndMapping(unittest.TestCase):
+    def test_hardware_filter_accepts_only_drop_ctrl(self) -> None:
+        self.assertTrue(
+            is_drop_ctrl_device_name(r"\\?\HID#VID_359B&PID_0009&MI_00#7&1234&0&0000#{884b96c3}")
+        )
+        self.assertTrue(
+            is_drop_ctrl_device_name(r"\\?\hid#vid_359b&pid_0009&mi_01&col02#7&1234&0&0000#{4d1e55b2}")
+        )
+        self.assertFalse(
+            is_drop_ctrl_device_name(r"\\?\HID#VID_359B&PID_0008&MI_00#7&1234&0&0000#{884b96c3}")
+        )
+        self.assertFalse(
+            is_drop_ctrl_device_name(r"\\?\HID#VID_359B&PID_00091&MI_00#7&1234&0&0000#{884b96c3}")
+        )
+        self.assertFalse(
+            is_drop_ctrl_device_name(r"\\?\HID#VID_046D&PID_C52B&MI_01#7&abcd&0&0000#{884b96c3}")
+        )
+        self.assertFalse(is_drop_ctrl_device_name(""))
+
+    def test_scancode_mapping_standard_e0_and_volume_vkeys(self) -> None:
+        # ESC (scancode 0x01) -> LED 0
+        self.assertEqual(map_raw_keyboard_to_led(0x01, 0, 0x1B), 0)
+        # W (scancode 0x11) -> LED 35
+        self.assertEqual(map_raw_keyboard_to_led(0x11, 0, ord("W")), 35)
+        # UP arrow (E0 + 0x48) -> LED 75, RALT (E0 + 0x38) -> LED 80
+        self.assertEqual(map_raw_keyboard_to_led(0x48, RI_KEY_E0, 0x26), 75)
+        self.assertEqual(map_raw_keyboard_to_led(0x38, RI_KEY_E0, 0xA5), 80)
+        # Distinguish standard vs E0 modifiers and prevent E0+0x30 (VolUp) from lighting B
+        self.assertEqual(map_raw_keyboard_to_led(0x1D, 0, 0xA2), KEY_LED_INDEX["LCTL"])
+        self.assertEqual(map_raw_keyboard_to_led(0x1D, RI_KEY_E0, 0xA3), KEY_LED_INDEX["RCTL"])
+        self.assertEqual(map_raw_keyboard_to_led(0x38, 0, 0xA4), KEY_LED_INDEX["LALT"])
+        self.assertEqual(map_raw_keyboard_to_led(0x30, 0, ord("B")), KEY_LED_INDEX["B"])
+        self.assertIsNone(map_raw_keyboard_to_led(0x30, RI_KEY_E0, VK_VOLUME_UP))
+        self.assertIsNone(map_raw_keyboard_to_led(0x2A, RI_KEY_E0, 0x10))
+        self.assertIsNone(map_raw_keyboard_to_led(0xFF, 0, 0xFF))
+        # Pause / Break representations and Windows dummy 0x45/0xFF suppression
+        self.assertEqual(map_raw_keyboard_to_led(0x1D, RI_KEY_E1, 0x13), KEY_LED_INDEX["PAUSE"])
+        self.assertEqual(map_raw_keyboard_to_led(0x45, RI_KEY_E1, 0x13), KEY_LED_INDEX["PAUSE"])
+        self.assertIsNone(map_raw_keyboard_to_led(0x45, 0, 0xFF))
+        self.assertEqual(map_raw_keyboard_to_led(0x46, RI_KEY_E0, 0x03), KEY_LED_INDEX["PAUSE"])
+
+        # Complete 86 physical key coverage (all keys except firmware-only FN=81)
+        expected_86 = [
+            ("ESC", 0x01, 0, 0x1B),
+            ("F1", 0x3B, 0, 0x70), ("F2", 0x3C, 0, 0x71), ("F3", 0x3D, 0, 0x72), ("F4", 0x3E, 0, 0x73),
+            ("F5", 0x3F, 0, 0x74), ("F6", 0x40, 0, 0x75), ("F7", 0x41, 0, 0x76), ("F8", 0x42, 0, 0x77),
+            ("F9", 0x43, 0, 0x78), ("F10", 0x44, 0, 0x79), ("F11", 0x57, 0, 0x7A), ("F12", 0x58, 0, 0x7B),
+            ("PRTSC", 0x37, RI_KEY_E0, 0x2C), ("SCRLK", 0x46, 0, 0x91), ("PAUSE", 0x1D, RI_KEY_E1, 0x13),
+            ("GRV", 0x29, 0, 0xC0), ("1", 0x02, 0, ord("1")), ("2", 0x03, 0, ord("2")), ("3", 0x04, 0, ord("3")),
+            ("4", 0x05, 0, ord("4")), ("5", 0x06, 0, ord("5")), ("6", 0x07, 0, ord("6")), ("7", 0x08, 0, ord("7")),
+            ("8", 0x09, 0, ord("8")), ("9", 0x0A, 0, ord("9")), ("0", 0x0B, 0, ord("0")), ("MINS", 0x0C, 0, 0xBD),
+            ("EQL", 0x0D, 0, 0xBB), ("BSPC", 0x0E, 0, 0x08),
+            ("INS", 0x52, RI_KEY_E0, 0x2D), ("HOME", 0x47, RI_KEY_E0, 0x24), ("PGUP", 0x49, RI_KEY_E0, 0x21),
+            ("TAB", 0x0F, 0, 0x09), ("Q", 0x10, 0, ord("Q")), ("W", 0x11, 0, ord("W")), ("E", 0x12, 0, ord("E")),
+            ("R", 0x13, 0, ord("R")), ("T", 0x14, 0, ord("T")), ("Y", 0x15, 0, ord("Y")), ("U", 0x16, 0, ord("U")),
+            ("I", 0x17, 0, ord("I")), ("O", 0x18, 0, ord("O")), ("P", 0x19, 0, ord("P")), ("LBRC", 0x1A, 0, 0xDB),
+            ("RBRC", 0x1B, 0, 0xDD), ("BSLS", 0x2B, 0, 0xDC),
+            ("DEL", 0x53, RI_KEY_E0, 0x2E), ("END", 0x4F, RI_KEY_E0, 0x23), ("PGDN", 0x51, RI_KEY_E0, 0x22),
+            ("CAPS", 0x3A, 0, 0x14), ("A", 0x1E, 0, ord("A")), ("S", 0x1F, 0, ord("S")), ("D", 0x20, 0, ord("D")),
+            ("F", 0x21, 0, ord("F")), ("G", 0x22, 0, ord("G")), ("H", 0x23, 0, ord("H")), ("J", 0x24, 0, ord("J")),
+            ("K", 0x25, 0, ord("K")), ("L", 0x26, 0, ord("L")), ("SCLN", 0x27, 0, 0xBA), ("QUOT", 0x28, 0, 0xDE),
+            ("ENT", 0x1C, 0, 0x0D),
+            ("LSFT", 0x2A, 0, 0xA0), ("Z", 0x2C, 0, ord("Z")), ("X", 0x2D, 0, ord("X")), ("C", 0x2E, 0, ord("C")),
+            ("V", 0x2F, 0, ord("V")), ("B", 0x30, 0, ord("B")), ("N", 0x31, 0, ord("N")), ("M", 0x32, 0, ord("M")),
+            ("COMM", 0x33, 0, 0xBC), ("DOT", 0x34, 0, 0xBE), ("SLSH", 0x35, 0, 0xBF), ("RSFT", 0x36, 0, 0xA1),
+            ("UP", 0x48, RI_KEY_E0, 0x26),
+            ("LCTL", 0x1D, 0, 0xA2), ("LGUI", 0x5B, RI_KEY_E0, 0x5B), ("LALT", 0x38, 0, 0xA4),
+            ("SPC", 0x39, 0, 0x20), ("RALT", 0x38, RI_KEY_E0, 0xA5), ("APP", 0x5D, RI_KEY_E0, 0x5D),
+            ("RCTL", 0x1D, RI_KEY_E0, 0xA3), ("LEFT", 0x4B, RI_KEY_E0, 0x25), ("DOWN", 0x50, RI_KEY_E0, 0x28),
+            ("RGHT", 0x4D, RI_KEY_E0, 0x27),
+        ]
+        seen_leds = set()
+        for key_name, make_code, flags, vkey in expected_86:
+            mapped = map_raw_keyboard_to_led(make_code, flags, vkey)
+            self.assertEqual(mapped, KEY_LED_INDEX[key_name], msg=f"key={key_name}")
+            seen_leds.add(mapped)
+        self.assertEqual(len(seen_leds), KEY_LED_COUNT - 1)
+        self.assertEqual(seen_leds, set(range(KEY_LED_COUNT)) - {KEY_LED_INDEX["FN"]})
+
+        # Volume keys from Fn+PgUp / Fn+PgDn / Mute trigger wakeup flag without logging text
+        self.assertTrue(is_volume_control_vkey(VK_VOLUME_UP))
+        self.assertTrue(is_volume_control_vkey(VK_VOLUME_DOWN))
+        self.assertTrue(is_volume_control_vkey(VK_VOLUME_MUTE))
+        self.assertFalse(is_volume_control_vkey(ord("W")))
+
+    def test_monitor_start_stop_and_autorepeat_dedup(self) -> None:
+        received: list[RawKeyEvent] = []
+        mon = DropCtrlRawInputMonitor(on_event=received.append)
+        self.assertEqual(mon.device_filter, "VID=0x359B PID=0x0009")
+        mon.start()
+        try:
+            self.assertTrue(mon.is_running)
+            mon.handle_decoded_keyboard(device_is_drop=False, make_code=0x11, flags=0, vkey=ord("W"))
+            self.assertEqual(len(received), 0)  # Teclado ajeno ignorado
+
+            # Dos eventos MAKE seguidos (auto-repeat de Windows) solo disparan 1 flanco inicial
+            mon.handle_decoded_keyboard(device_is_drop=True, make_code=0x11, flags=0, vkey=ord("W"))
+            mon.handle_decoded_keyboard(device_is_drop=True, make_code=0x11, flags=0, vkey=ord("W"))
+            self.assertEqual(len(received), 1)
+            self.assertEqual(received[0].led_index, 35)
+            self.assertTrue(received[0].pressed)
+            self.assertFalse(received[0].is_volume_key)
+
+            # BREAK libera para permitir nuevo flanco
+            mon.handle_decoded_keyboard(device_is_drop=True, make_code=0x11, flags=RI_KEY_BREAK, vkey=ord("W"))
+            self.assertEqual(len(received), 2)
+            self.assertFalse(received[1].pressed)
+
+            # Positional call and explicit monotonic timestamp
+            mon.handle_decoded_keyboard(True, 0x1E, 0, ord("A"), 42.5)
+            self.assertEqual(len(received), 3)
+            self.assertEqual(received[2].led_index, 51)
+            self.assertEqual(received[2].timestamp_mono, 42.5)
+
+            # Windows volume vkeys on Drop device set is_volume_key=True and ignore foreign devices
+            mon.handle_decoded_keyboard(device_is_drop=False, make_code=0x30, flags=RI_KEY_E0, vkey=VK_VOLUME_UP)
+            mon.handle_decoded_keyboard(device_is_drop=True, make_code=0x30, flags=RI_KEY_E0, vkey=VK_VOLUME_UP)
+            mon.handle_decoded_keyboard(device_is_drop=True, make_code=0x2E, flags=RI_KEY_E0, vkey=VK_VOLUME_DOWN)
+            mon.handle_decoded_keyboard(device_is_drop=True, make_code=0x20, flags=RI_KEY_E0, vkey=VK_VOLUME_MUTE)
+            self.assertEqual(len(received), 6)
+            self.assertEqual(
+                [(ev.vkey, ev.is_volume_key, ev.led_index, ev.pressed) for ev in received[3:6]],
+                [
+                    (VK_VOLUME_UP, True, None, True),
+                    (VK_VOLUME_DOWN, True, None, True),
+                    (VK_VOLUME_MUTE, True, None, True),
+                ],
+            )
+
+            # HID Consumer Control page 0x0C volume usages (0xE2 / 0xE9 / 0xEA)
+            mon.handle_decoded_consumer_hid(
+                device_is_drop=False,
+                usage_page=HID_USAGE_PAGE_CONSUMER,
+                usages=[HID_USAGE_CONSUMER_VOLUME_UP],
+            )
+            mon.handle_decoded_consumer_hid(
+                device_is_drop=True,
+                usage_page=0x01,
+                usages=[HID_USAGE_CONSUMER_VOLUME_UP],
+            )
+            self.assertEqual(len(received), 6)
+
+            mon.handle_decoded_consumer_hid(
+                device_is_drop=True,
+                usage_page=HID_USAGE_PAGE_CONSUMER,
+                usages=[HID_USAGE_CONSUMER_VOLUME_UP],
+                now_mono=100.0,
+            )
+            mon.handle_decoded_consumer_hid(
+                device_is_drop=True,
+                usage_page=HID_USAGE_PAGE_CONSUMER,
+                usages=[],
+                now_mono=100.1,
+            )
+            mon.handle_decoded_consumer_hid(
+                device_is_drop=True,
+                usage_page=HID_USAGE_PAGE_CONSUMER,
+                usages=[HID_USAGE_CONSUMER_VOLUME_DOWN, HID_USAGE_CONSUMER_MUTE],
+                now_mono=100.2,
+            )
+            self.assertEqual(
+                [(ev.vkey, ev.pressed, ev.is_volume_key, ev.led_index) for ev in received[6:]],
+                [
+                    (VK_VOLUME_UP, True, True, None),
+                    (VK_VOLUME_UP, False, True, None),
+                    (VK_VOLUME_MUTE, True, True, None),
+                    (VK_VOLUME_DOWN, True, True, None),
+                ],
+            )
+
+            # inject_event delivers simulated events and validates LED range
+            mon.inject_event(35, pressed=True)
+            mon.inject_event(None, pressed=True, is_volume_key=True)
+            self.assertEqual(received[-2].led_index, 35)
+            self.assertFalse(received[-2].is_volume_key)
+            self.assertIsNone(received[-1].led_index)
+            self.assertTrue(received[-1].is_volume_key)
+            with self.assertRaises(ValueError):
+                mon.inject_event(LED_COUNT, pressed=True)
+            with self.assertRaises(ValueError):
+                mon.inject_event(None, pressed=True, is_volume_key=False)
+        finally:
+            mon.stop()
+            self.assertFalse(mon.is_running)
+
+        # stop() clears _pressed_leds so next press of A is not suppressed
+        received.clear()
+        mon.handle_decoded_keyboard(True, 0x1E, 0, ord("A"), 200.0)
+        self.assertEqual(len(received), 1)
+        self.assertEqual(received[0].led_index, 51)
 
 
 if __name__ == "__main__":
