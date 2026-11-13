@@ -43,8 +43,34 @@ from src.monitors.raw_input import (  # noqa: E402
     is_volume_control_vkey,
     map_raw_keyboard_to_led,
 )
+from src.monitors.audio_monitor import (  # noqa: E402
+    AudioVolumeSnapshot,
+    WasapiVolumeBackend,
+    WindowsAudioMonitor,
+)
 from src.monitors.usb_watcher import UsbDeviceWatcher  # noqa: E402
 from src.xap_hid import KEY_LED_COUNT, KEY_LED_INDEX, LED_COUNT, LED_REGIONS, RgbaPixel  # noqa: E402
+
+
+class _FakeAudioBackend:
+    """Backend simulado de audio para pruebas deterministas y reutilizacion."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.level = 0.20
+        self.muted = False
+        self.fail_once = False
+        self.close_calls = 0
+
+    def read_volume(self) -> tuple[float, bool]:
+        self.calls += 1
+        if self.fail_once:
+            self.fail_once = False
+            raise OSError("Device invalidated")
+        return self.level, self.muted
+
+    def close(self) -> None:
+        self.close_calls += 1
 
 
 class TestAnimationEngineMathAndModels(unittest.TestCase):
@@ -934,6 +960,342 @@ class TestRawInputFilterAndMapping(unittest.TestCase):
         fake_hid = _FakeHid()
         self.assertIsNone(mon._get_consumer_hid_preparsed(_FakeUser32(), fake_hid, 5678))
         self.assertEqual(mon._preparsed_cache.get(5678), (None, 0x01, 0))
+
+
+class TestWindowsAudioMonitor(unittest.TestCase):
+    def test_simulated_override_delta_detection_and_invalidation_recovery(self) -> None:
+        fake = _FakeAudioBackend()
+        mon = WindowsAudioMonitor(backend=fake)
+        s1 = mon.sample()
+        self.assertTrue(s1.available)
+        self.assertFalse(s1.simulated)
+        self.assertEqual(s1.error, "")
+        self.assertAlmostEqual(s1.level, 0.20, places=3)
+        self.assertEqual(s1.to_sample(), VolumeSample(level=0.20, muted=False, last_change_mono=s1.last_change_mono))
+        self.assertEqual(s1.to_dict()["percent"], 20)
+        t1 = s1.last_change_mono
+
+        # Cambio real de volumen actualiza last_change_mono
+        fake.level = 0.65
+        s2 = mon.sample()
+        self.assertAlmostEqual(s2.level, 0.65, places=3)
+        self.assertGreater(s2.last_change_mono, t1)
+
+        # Cambio de mute tambien actualiza last_change_mono, sin cambios lo conserva
+        fake.muted = True
+        s3 = mon.sample()
+        self.assertTrue(s3.muted)
+        self.assertGreaterEqual(s3.last_change_mono, s2.last_change_mono)
+        fake.muted = False
+        s4 = mon.sample()
+        self.assertFalse(s4.muted)
+        s_idle = mon.sample()
+        self.assertEqual(s_idle.last_change_mono, s4.last_change_mono)
+
+        # Simulacion UI no toca hardware/OS real y regresa limpio al limpiar
+        calls_before_sim = fake.calls
+        mon.set_simulated_state(0.90, True)
+        s_sim = mon.sample()
+        self.assertTrue(s_sim.simulated)
+        self.assertTrue(s_sim.available)
+        self.assertAlmostEqual(s_sim.level, 0.90, places=3)
+        self.assertTrue(s_sim.muted)
+        self.assertEqual(fake.calls, calls_before_sim)
+
+        mon.set_simulated_state(None, None)
+        fake.fail_once = True
+        s_rec = mon.sample()
+        self.assertFalse(s_rec.available)
+        self.assertNotEqual(s_rec.error, "")
+        self.assertAlmostEqual(s_rec.level, 0.65, places=3)
+
+        s_ok = mon.sample()
+        self.assertTrue(s_ok.available)
+        self.assertEqual(s_ok.error, "")
+        self.assertAlmostEqual(s_ok.level, 0.65, places=3)
+
+        # close() es idempotente y evita llamadas posteriores al backend
+        mon.close()
+        mon.close()
+        self.assertEqual(fake.close_calls, 1)
+        s_closed = mon.sample()
+        self.assertFalse(s_closed.available)
+        self.assertEqual(fake.calls, calls_before_sim + 2)
+
+    def test_validation_clamping_wakeup_and_com_release_recovery(self) -> None:
+        snap_low = AudioVolumeSnapshot(
+            level=-0.5,
+            muted=False,
+            available=True,
+            simulated=False,
+            last_change_mono=1.5,
+        )
+        snap_high = AudioVolumeSnapshot(
+            level=1.75,
+            muted=True,
+            available=True,
+            simulated=True,
+            last_change_mono=2.5,
+            error="",
+        )
+        self.assertEqual(snap_low.level, 0.0)
+        self.assertEqual(snap_high.level, 1.0)
+        self.assertEqual(
+            snap_high.to_dict(),
+            {
+                "level": 1.0,
+                "percent": 100,
+                "muted": True,
+                "available": True,
+                "simulated": True,
+                "last_change_mono": 2.5,
+                "error": "",
+            },
+        )
+
+        for bad_lvl in (True, False, float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                AudioVolumeSnapshot(
+                    level=bad_lvl,
+                    muted=False,
+                    available=True,
+                    simulated=False,
+                    last_change_mono=0.0,
+                )
+
+        fake = _FakeAudioBackend()
+        mon = WindowsAudioMonitor(backend=fake)
+        try:
+            for bad_lvl in (True, False, float("nan"), float("inf")):
+                with self.assertRaises(ValueError):
+                    mon.set_simulated_state(bad_lvl, False)
+
+            mon.set_simulated_state(1.5, False)
+            self.assertEqual(mon.sample().level, 1.0)
+            mon.set_simulated_state(-0.2, False)
+            self.assertEqual(mon.sample().level, 0.0)
+            mon.set_simulated_state(None, None)
+
+            s0 = mon.sample()
+            woke_ts = mon.bump_wakeup()
+            s1 = mon.sample()
+            self.assertGreaterEqual(woke_ts, s0.last_change_mono)
+            self.assertEqual(s1.last_change_mono, woke_ts)
+
+            # En monitor recien iniciado, bump_wakeup() despierta desde el baseline inactivo
+            fresh_mon = WindowsAudioMonitor(backend=_FakeAudioBackend())
+            try:
+                s_init = fresh_mon.sample()
+                woke_fresh = fresh_mon.bump_wakeup()
+                self.assertGreater(woke_fresh, s_init.last_change_mono)
+                self.assertEqual(fresh_mon.sample().last_change_mono, woke_fresh)
+            finally:
+                fresh_mon.close()
+
+            # Concurrencia basica thread-safe entre muestreo y override simulado
+            import threading
+
+            errors: list[BaseException] = []
+
+            def _worker(idx: int) -> None:
+                try:
+                    for step in range(40):
+                        if idx % 2 == 0:
+                            mon.sample()
+                        else:
+                            mon.set_simulated_state((step % 10) / 10.0 if step % 3 else None, None)
+                            mon.bump_wakeup()
+                except BaseException as exc:  # pragma: no cover
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=_worker, args=(i,)) for i in range(4)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join(timeout=5.0)
+            self.assertEqual(errors, [])
+            mon.set_simulated_state(None, None)
+
+            # Valor no finito retornado por backend se degrada limpiamente a available=False
+            fake.level = float("nan")
+            s_bad = mon.sample()
+            self.assertFalse(s_bad.available)
+            self.assertNotEqual(s_bad.error, "")
+            fake.level = 0.40
+            s_good = mon.sample()
+            self.assertTrue(s_good.available)
+            self.assertAlmostEqual(s_good.level, 0.40, places=3)
+        finally:
+            mon.close()
+
+    @unittest.skipUnless(sys.platform == "win32", "Requiere ctypes WINFUNCTYPE de Windows")
+    def test_wasapi_backend_com_hresult_cleanup_and_reacquire(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+
+        release_proto = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+        get_ep_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        activate_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        get_lvl_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)
+        )
+        get_mute_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL)
+        )
+
+        state = {
+            "coinit_hr": 0x80010106,  # RPC_E_CHANGED_MODE
+            "coinit_calls": 0,
+            "couninit_calls": 0,
+            "activate_fail_once": False,
+            "read_fail_once": False,
+            "enum_acquired": 0,
+            "enum_released": 0,
+            "dev_acquired": 0,
+            "dev_released": 0,
+            "vol_acquired": 0,
+            "vol_released": 0,
+        }
+
+        def _enum_release(_this):
+            state["enum_released"] += 1
+            return 0
+
+        def _dev_release(_this):
+            state["dev_released"] += 1
+            return 0
+
+        def _vol_release(_this):
+            state["vol_released"] += 1
+            return 0
+
+        def _get_default_endpoint(_this, _flow, _role, pp_dev):
+            state["dev_acquired"] += 1
+            ctypes.cast(pp_dev, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(dev_obj)
+            return 0
+
+        def _activate(_this, _iid, _clsctx, _params, pp_vol):
+            if state["activate_fail_once"]:
+                state["activate_fail_once"] = False
+                return -2147467259  # E_FAIL (0x80004005)
+            state["vol_acquired"] += 1
+            ctypes.cast(pp_vol, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(vol_obj)
+            return 0
+
+        def _get_lvl(_this, pf_lvl):
+            if state["read_fail_once"]:
+                state["read_fail_once"] = False
+                return -2004287484  # AUDCLNT_E_DEVICE_INVALIDATED (0x88890004)
+            ctypes.cast(pf_lvl, ctypes.POINTER(ctypes.c_float))[0] = 0.72
+            return 0
+
+        def _get_mute(_this, pb_mute):
+            ctypes.cast(pb_mute, ctypes.POINTER(wintypes.BOOL))[0] = 1
+            return 0
+
+        cb_enum_rel = release_proto(_enum_release)
+        cb_dev_rel = release_proto(_dev_release)
+        cb_vol_rel = release_proto(_vol_release)
+        cb_get_ep = get_ep_proto(_get_default_endpoint)
+        cb_activate = activate_proto(_activate)
+        cb_get_lvl = get_lvl_proto(_get_lvl)
+        cb_get_mute = get_mute_proto(_get_mute)
+
+        def _fn_addr(cb):
+            return ctypes.cast(cb, ctypes.c_void_p).value
+
+        enum_vt = (ctypes.c_void_p * 8)()
+        enum_vt[2] = _fn_addr(cb_enum_rel)
+        enum_vt[4] = _fn_addr(cb_get_ep)
+        enum_obj = ctypes.c_void_p(ctypes.addressof(enum_vt))
+
+        dev_vt = (ctypes.c_void_p * 8)()
+        dev_vt[2] = _fn_addr(cb_dev_rel)
+        dev_vt[3] = _fn_addr(cb_activate)
+        dev_obj = ctypes.c_void_p(ctypes.addressof(dev_vt))
+
+        vol_vt = (ctypes.c_void_p * 16)()
+        vol_vt[2] = _fn_addr(cb_vol_rel)
+        vol_vt[9] = _fn_addr(cb_get_lvl)
+        vol_vt[15] = _fn_addr(cb_get_mute)
+        vol_obj = ctypes.c_void_p(ctypes.addressof(vol_vt))
+
+        class _FakeOle32:
+            def CoInitializeEx(self, _reserved, _coinit):
+                state["coinit_calls"] += 1
+                return state["coinit_hr"]
+
+            def CoUninitialize(self):
+                state["couninit_calls"] += 1
+
+            def CoCreateInstance(self, _clsid, _outer, _ctx, _iid, ppv):
+                state["enum_acquired"] += 1
+                ppv_obj = ppv._obj if hasattr(ppv, "_obj") else ppv
+                ppv_obj.value = ctypes.addressof(enum_obj)
+                return 0
+
+        # 1) RPC_E_CHANGED_MODE no falla y no llama CoUninitialize; Activate falla y libera enum+dev
+        backend = WasapiVolumeBackend(ole32=_FakeOle32())
+        state["activate_fail_once"] = True
+        with self.assertRaises(OSError):
+            backend.read_volume()
+        self.assertEqual(state["enum_acquired"], 1)
+        self.assertEqual(state["enum_released"], 1)
+        self.assertEqual(state["dev_acquired"], 1)
+        self.assertEqual(state["dev_released"], 1)
+        self.assertEqual(state["vol_acquired"], 0)
+
+        # 2) Re-adquisicion exitosa + invalidacion en lectura libera todo y recupera
+        lvl, muted = backend.read_volume()
+        self.assertAlmostEqual(lvl, 0.72, places=3)
+        self.assertTrue(muted)
+        state["read_fail_once"] = True
+        with self.assertRaises(OSError):
+            backend.read_volume()
+        self.assertEqual(state["enum_released"], 2)
+        self.assertEqual(state["dev_released"], 2)
+        self.assertEqual(state["vol_released"], 1)
+
+        lvl2, muted2 = backend.read_volume()
+        self.assertAlmostEqual(lvl2, 0.72, places=3)
+        self.assertTrue(muted2)
+        backend.close()
+        self.assertEqual(state["couninit_calls"], 0)  # RPC_E_CHANGED_MODE no llama CoUninitialize
+        self.assertEqual(state["enum_released"], state["enum_acquired"])
+        self.assertEqual(state["dev_released"], state["dev_acquired"])
+        self.assertEqual(state["vol_released"], state["vol_acquired"])
+
+        # 3) S_FALSE (1) si llama CoUninitialize una vez en close()
+        state["coinit_hr"] = 1
+        backend2 = WasapiVolumeBackend(ole32=_FakeOle32())
+        backend2.read_volume()
+        backend2.close()
+        backend2.close()
+        self.assertEqual(state["couninit_calls"], 1)
+
+    @unittest.skipUnless(sys.platform == "win32", "Requiere Windows WASAPI")
+    def test_live_wasapi_readonly_smoke(self) -> None:
+        mon = WindowsAudioMonitor()
+        try:
+            snap = mon.sample()
+            self.assertTrue(snap.available)
+            self.assertGreaterEqual(snap.level, 0.0)
+            self.assertLessEqual(snap.level, 1.0)
+        finally:
+            mon.close()
 
 
 if __name__ == "__main__":
