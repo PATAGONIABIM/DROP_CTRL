@@ -27,6 +27,19 @@ from src.animations import (  # noqa: E402
     resolve_target_leds,
     save_animations_store,
 )
+from src.compositor import (  # noqa: E402
+    FrameCompositor,
+    blend_additive,
+    normalize_rule_animation_spec,
+)
+from src.monitors.process_monitor import (  # noqa: E402
+    ActionDialogInfo,
+    ProcessAlertRule,
+    ProcessMonitor,
+    RunningProcessInfo,
+    load_process_alerts_store,
+    save_process_alerts_store,
+)
 from src.monitors.raw_input import (  # noqa: E402
     HID_USAGE_CONSUMER_MUTE,
     HID_USAGE_CONSUMER_VOLUME_DOWN,
@@ -50,6 +63,16 @@ from src.monitors.audio_monitor import (  # noqa: E402
     WindowsAudioMonitor,
 )
 from src.monitors.usb_watcher import UsbDeviceWatcher  # noqa: E402
+from src.monitors.whatsapp_monitor import (  # noqa: E402
+    WhatsappMonitorConfig,
+    load_whatsapp_config_store,
+    save_whatsapp_config_store,
+)
+from src.monitors.window_monitor import (  # noqa: E402
+    WindowRule,
+    load_window_profiles_store,
+    save_window_profiles_store,
+)
 from src.xap_hid import KEY_LED_COUNT, KEY_LED_INDEX, LED_COUNT, LED_REGIONS, RgbaPixel  # noqa: E402
 
 
@@ -1533,6 +1556,266 @@ class TestWindowsAudioMonitor(unittest.TestCase):
             self.assertLessEqual(bg_snaps[0].level, 1.0)
         finally:
             mon.close()
+
+
+class TestCompositorAndRuleAnimationSchema(unittest.TestCase):
+    def test_compose_with_extras_preserves_static_base_and_layer_order(self) -> None:
+        comp = FrameCompositor(brightness_mode="BOOST", max_power_budget_pct=100)
+        base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        base[0] = RgbaPixel(0, 100, 200, 255)
+        base[2] = RgbaPixel(10, 20, 30, 255)
+        comp.set_layer_pixels("base", base, enabled=True)
+
+        alert = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        alert[0] = RgbaPixel(255, 0, 0, 255)
+        comp.set_layer_pixels("alert", alert, priority=300, enabled=True)
+
+        disabled_layer = [RgbaPixel(99, 99, 99, 255) for _ in range(LED_COUNT)]
+        comp.set_layer_pixels("app_profile", disabled_layer, priority=200, enabled=False)
+
+        # Track animado en base (100, 10) debe quedar DEBAJO de alert (300, 0) en LED 0
+        anim_base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        anim_base[0] = RgbaPixel(0, 255, 0, 255)
+        anim_base[1] = RgbaPixel(0, 255, 0, 255)
+
+        # Track con subprioridad negativa (100, -1) queda DEBAJO de static base (100, 0) en LED 2
+        under_base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        under_base[2] = RgbaPixel(250, 250, 250, 255)
+        under_base[3] = RgbaPixel(120, 40, 200, 255)
+
+        composed, report = comp.compose_with_extras(
+            [
+                ((100, 10), anim_base, "alpha"),
+                ((100, -1), under_base, "alpha"),
+            ]
+        )
+        self.assertEqual(composed[0], RgbaPixel(255, 0, 0, 255))
+        self.assertEqual(composed[1], RgbaPixel(0, 255, 0, 255))
+        self.assertEqual(composed[2], RgbaPixel(10, 20, 30, 255))
+        self.assertEqual(composed[3], RgbaPixel(120, 40, 200, 255))
+        self.assertEqual(report.active_led_count, 4)
+
+        # Static layers intactas tras composicion con extras
+        self.assertEqual(comp.get_layer_pixels("base")[1].a, 0)
+        self.assertEqual(comp.get_layer_pixels("base")[3].a, 0)
+        plain, _ = comp.compose()
+        self.assertEqual(plain[0], RgbaPixel(255, 0, 0, 255))
+        self.assertEqual(plain[1].a, 0)
+
+    def test_compose_with_extras_additive_blend_and_validation(self) -> None:
+        samples = [
+            (RgbaPixel(20, 40, 80, 255), RgbaPixel(100, 100, 100, 128)),
+            (RgbaPixel(200, 200, 200, 255), RgbaPixel(150, 100, 100, 255)),
+            (RgbaPixel.transparent(), RgbaPixel(40, 80, 120, 128)),
+            (RgbaPixel(40, 80, 120, 200), RgbaPixel(255, 0, 0, 0)),
+        ]
+        for bottom, top in samples:
+            self.assertEqual(
+                blend_additive(bottom, top),
+                blend_animation_pixel(bottom, top, "additive"),
+            )
+
+        comp = FrameCompositor(brightness_mode="BOOST", max_power_budget_pct=100)
+        base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        base[0] = RgbaPixel(20, 40, 80, 255)
+        comp.set_layer_pixels("base", base, enabled=True)
+
+        glow = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        glow[0] = RgbaPixel(100, 100, 100, 128)
+        composed, _ = comp.compose_with_extras([((100, 5), glow, "additive")])
+        self.assertEqual(composed[0], blend_animation_pixel(base[0], glow[0], "additive"))
+
+        valid_frame = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        bad_extras: list[Any] = [
+            [((100,), valid_frame, "alpha")],
+            [((100, 1, 2), valid_frame, "alpha")],
+            [((True, 0), valid_frame, "alpha")],
+            [((100, 0), valid_frame[:10], "alpha")],
+            [((100, 0), valid_frame, "multiply")],
+            [((100, 0), valid_frame, "")],
+            [("bad_entry",)],
+        ]
+        for extras in bad_extras:
+            with self.subTest(extras=extras):
+                with self.assertRaises(ValueError):
+                    comp.compose_with_extras(extras)
+
+    def test_rules_preserve_backward_compat_and_roundtrip_animation_field(self) -> None:
+        # Compatibilidad hacia atras cuando se omite "animation"
+        w_legacy = WindowRule.from_dict({"name": "Legacy", "process_match": "notepad.exe"})
+        self.assertIsNone(w_legacy.animation)
+        self.assertIsNone(w_legacy.to_dict()["animation"])
+
+        a_legacy = ProcessAlertRule.from_dict(
+            {"name": "LegacyAlert", "trigger_type": "process_exit", "process_match": "notepad.exe"}
+        )
+        self.assertIsNone(a_legacy.animation)
+        self.assertIsNone(a_legacy.to_dict()["animation"])
+
+        wa_legacy = WhatsappMonitorConfig.from_dict({"auto_enabled": False})
+        self.assertIsNone(wa_legacy.animation)
+        self.assertIsNone(wa_legacy.to_dict()["animation"])
+
+        # Roundtrip y normalizacion sin mutar entrada
+        w_input_anim = {"effect": "fade_in_out", "period_ms": 1800}
+        w = WindowRule.from_dict({
+            "name": "Dev",
+            "process_match": "code.exe",
+            "zone_colors": {"wasd": "#00dcff"},
+            "animation": w_input_anim,
+        })
+        self.assertEqual(w.to_dict()["animation"]["effect"], "fade_in_out")
+
+        a = ProcessAlertRule.from_dict({
+            "name": "Render",
+            "trigger_type": "process_exit",
+            "process_match": "blender.exe",
+            "animation": {"effect": "on_off", "on_ms": 250, "off_ms": 250, "repeat_count": 6},
+        })
+        self.assertEqual(a.to_dict()["animation"]["repeat_count"], 6)
+
+        wa = WhatsappMonitorConfig.from_dict({
+            "auto_enabled": True,
+            "animation": {"effect": "fade_in_out", "period_ms": 1200},
+        })
+        self.assertEqual(wa.to_dict()["animation"]["effect"], "fade_in_out")
+
+        # Case-insensitive y no mutacion del dict fuente o copia to_dict()
+        raw_spec: dict[str, Any] = {
+            "effect": "FADE_IN_OUT",
+            "blend_mode": "ADDITIVE",
+            "period_ms": 1500,
+            "colors": [[0, 220, 255, 255]],
+        }
+        w_norm = WindowRule.from_dict(
+            {"name": "Norm", "process_match": "code.exe", "animation": raw_spec}
+        )
+        self.assertEqual(raw_spec["effect"], "FADE_IN_OUT")
+        self.assertEqual(raw_spec["blend_mode"], "ADDITIVE")
+        dumped = w_norm.to_dict()
+        self.assertEqual(dumped["animation"]["effect"], "fade_in_out")
+        self.assertEqual(dumped["animation"]["blend_mode"], "additive")
+        dumped["animation"]["effect"] = "tampered"
+        dumped["animation"]["colors"][0][0] = 999
+        self.assertEqual(w_norm.animation["effect"], "fade_in_out")
+        self.assertEqual(w_norm.animation["colors"][0][0], 0)
+
+        # Static / none / empty -> None
+        for empty_spec in (None, {}, {"effect": ""}, {"effect": "static"}, {"effect": "NONE"}):
+            self.assertIsNone(normalize_rule_animation_spec(empty_spec))
+
+        # Validacion estricta de campos invalidos
+        invalid_specs: list[Any] = [
+            "fade_in_out",
+            123,
+            {"effect": "invalid_fx"},
+            {"effect": "fade_in_out", "blend_mode": "multiply"},
+            {"effect": "fade_in_out", "period_ms": True},
+            {"effect": "fade_in_out", "repeat_count": False},
+            {"effect": "fade_in_out", "period_ms": float("nan")},
+            {"effect": "fade_in_out", "speed": float("inf")},
+            {"effect": "fade_in_out", "period_ms": -100},
+            {"effect": "on_off", "on_ms": -1},
+            {"effect": "on_off", "off_ms": -1},
+            {"effect": "fade_in_out", "fade_in_ms": -1},
+            {"effect": "fade_in_out", "hold_ms": -1},
+            {"effect": "fade_in_out", "fade_out_ms": -1},
+            {"effect": "fade_in_out", "repeat_count": -1},
+            {"effect": "touch_reactive", "speed": -0.5},
+        ]
+        for bad in invalid_specs:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    normalize_rule_animation_spec(bad)
+                with self.assertRaises(ValueError):
+                    WindowRule.from_dict({"name": "Bad", "process_match": "a.exe", "animation": bad})
+
+        # Persistencia en tiendas temporales (sin tocar profiles/*.json)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            save_window_profiles_store([w, w_legacy], auto_enabled=True, profiles_dir=root)
+            _, w_loaded = load_window_profiles_store(root)
+            self.assertEqual(w_loaded[0].animation["effect"], "fade_in_out")
+            self.assertIsNone(w_loaded[1].animation)
+
+            save_process_alerts_store([a, a_legacy], auto_enabled=True, profiles_dir=root)
+            _, a_loaded = load_process_alerts_store(root)
+            self.assertEqual(a_loaded[0].animation["repeat_count"], 6)
+            self.assertIsNone(a_loaded[1].animation)
+
+            save_whatsapp_config_store(wa, profiles_dir=root)
+            wa_loaded = load_whatsapp_config_store(root)
+            self.assertEqual(wa_loaded.animation["period_ms"], 1200)
+
+    def test_process_monitor_propagates_animation_to_alert_event(self) -> None:
+        current_procs = [
+            RunningProcessInfo(pid=100, ppid=1, process_name="blender.exe"),
+            RunningProcessInfo(pid=200, ppid=1, process_name="python.exe"),
+        ]
+        current_dialogs: list[ActionDialogInfo] = []
+        fired: list[Any] = []
+        mon = ProcessMonitor(
+            fired.append,
+            processes_provider=lambda _max: list(current_procs),
+            dialogs_provider=lambda _max: list(current_dialogs),
+            exit_code_provider=lambda _pid: (False, 0),
+        )
+        rules = [
+            ProcessAlertRule(
+                id="blender_anim",
+                name="Blender Anim",
+                trigger_type="process_exit",
+                process_match="blender.exe",
+                exit_code_filter="zero",
+                severity="success",
+                animation={"effect": "on_off", "on_ms": 200, "off_ms": 200, "repeat_count": 4},
+            ),
+            ProcessAlertRule(
+                id="dlg_anim",
+                name="Dialog Anim",
+                trigger_type="action_required",
+                process_match="revit.exe",
+                title_contains="Confirmar",
+                severity="action_required",
+                animation={"effect": "fade_in_out", "period_ms": 900},
+            ),
+        ]
+
+        # Baseline
+        self.assertEqual(mon.sample_once(rules), [])
+        watch = mon.add_watch(
+            pid=200,
+            process_name="python.exe",
+            severity="success",
+            animation={"effect": "color_shift", "period_ms": 1500, "blend_mode": "additive"},
+        )
+        self.assertEqual(watch.to_dict()["animation"]["blend_mode"], "additive")
+
+        current_procs.clear()
+        current_dialogs.append(
+            ActionDialogInfo(
+                hwnd=888,
+                pid=300,
+                process_name="revit.exe",
+                class_name="#32770",
+                window_title="Confirmar cambios",
+                is_modal_or_dialog=True,
+            )
+        )
+        batch = mon.sample_once(rules)
+        self.assertEqual(len(batch), 3)
+
+        by_source = {evt.source: evt for evt in batch}
+        self.assertEqual(by_source["WATCH"].animation["effect"], "color_shift")
+        self.assertEqual(by_source["WATCH"].to_dict()["animation"]["blend_mode"], "additive")
+        self.assertEqual(by_source["PROCESS_EXIT"].animation["repeat_count"], 4)
+        self.assertEqual(by_source["ACTION_REQUIRED"].animation["period_ms"], 900)
+
+        # Copia independiente en to_dict() de AlertEvent
+        evt_dict = by_source["PROCESS_EXIT"].to_dict()
+        evt_dict["animation"]["repeat_count"] = 99
+        self.assertEqual(by_source["PROCESS_EXIT"].animation["repeat_count"], 4)
+        self.assertEqual(rules[0].animation["repeat_count"], 4)
 
 
 if __name__ == "__main__":

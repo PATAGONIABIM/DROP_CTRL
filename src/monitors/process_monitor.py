@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -15,7 +16,11 @@ import threading
 import time
 from typing import Any, Callable, Sequence
 
-from src.compositor import PROFILES_DIR, sanitize_preset_slug
+from src.compositor import (
+    PROFILES_DIR,
+    normalize_rule_animation_spec,
+    sanitize_preset_slug,
+)
 from src.xap_hid import LED_COUNT, LED_REGIONS, RgbaPixel
 
 DEFAULT_ALERTS_FILENAME = "process_alerts.json"
@@ -160,6 +165,7 @@ class ProcessAlertRule:
     brightness_mode: str | None = None
     ttl_seconds: int = 0
     auto_clear_on_focus: bool = True
+    animation: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         clean_id = sanitize_preset_slug(self.id or self.name)
@@ -227,6 +233,8 @@ class ProcessAlertRule:
         if ttype == "webhook" and not self.event_key.strip():
             raise ValueError(f"Regla '{clean_id}' (webhook) requiere event_key.")
 
+        object.__setattr__(self, "animation", normalize_rule_animation_spec(self.animation))
+
     def matches_process_exit(self, process_name: str, exit_code: int | None = 0) -> bool:
         if not self.enabled or self.trigger_type != "process_exit":
             return False
@@ -273,6 +281,7 @@ class ProcessAlertRule:
             "brightness_mode": self.brightness_mode,
             "ttl_seconds": self.ttl_seconds,
             "auto_clear_on_focus": self.auto_clear_on_focus,
+            "animation": copy.deepcopy(self.animation) if self.animation is not None else None,
         }
 
     @classmethod
@@ -300,6 +309,7 @@ class ProcessAlertRule:
             brightness_mode=data.get("brightness_mode"),
             ttl_seconds=int(data.get("ttl_seconds", 0) or 0),
             auto_clear_on_focus=bool(data.get("auto_clear_on_focus", True)),
+            animation=data.get("animation"),
         )
 
 
@@ -316,6 +326,10 @@ class WatchedProcessTarget:
     brightness_mode: str | None = "BOOST"
     ttl_seconds: int = 0
     created_utc: str = field(default_factory=_utc_now_iso)
+    animation: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "animation", normalize_rule_animation_spec(self.animation))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -328,6 +342,7 @@ class WatchedProcessTarget:
             "brightness_mode": self.brightness_mode,
             "ttl_seconds": self.ttl_seconds,
             "created_utc": self.created_utc,
+            "animation": copy.deepcopy(self.animation) if self.animation is not None else None,
         }
 
 
@@ -355,6 +370,10 @@ class AlertEvent:
     created_utc: str = field(default_factory=_utc_now_iso)
     expires_epoch: float | None = None
     acknowledged: bool = False
+    animation: dict[str, Any] | None = None
+
+    def __post_init__(self) -> None:
+        self.animation = normalize_rule_animation_spec(self.animation)
 
     def is_expired(self, now_epoch: float | None = None) -> bool:
         if self.expires_epoch is None:
@@ -411,6 +430,7 @@ class AlertEvent:
             "created_utc": self.created_utc,
             "expires_epoch": self.expires_epoch,
             "acknowledged": self.acknowledged,
+            "animation": copy.deepcopy(self.animation) if self.animation is not None else None,
         }
 
 
@@ -796,6 +816,7 @@ class ProcessMonitor:
         zone_colors: dict[str, list[int]] | None = None,
         brightness_mode: str | None = "BOOST",
         ttl_seconds: int = 0,
+        animation: dict[str, Any] | None = None,
     ) -> WatchedProcessTarget:
         clean_proc = (process_name or "").strip().lower()
         clean_pid = int(pid or 0)
@@ -825,6 +846,7 @@ class ProcessMonitor:
             zone_colors=norm_zones,
             brightness_mode=brightness_mode,
             ttl_seconds=max(0, int(ttl_seconds or 0)),
+            animation=animation,
         )
         with self._lock:
             self._watched_targets[watch_id] = target
@@ -923,6 +945,7 @@ class ProcessMonitor:
                         ttl_seconds=target.ttl_seconds,
                         auto_clear_on_focus=False,
                         expires_epoch=(now + target.ttl_seconds) if target.ttl_seconds > 0 else None,
+                        animation=target.animation,
                     )
                     fired.append(evt)
 
@@ -1017,6 +1040,7 @@ class ProcessMonitor:
             ttl_seconds=rule.ttl_seconds,
             auto_clear_on_focus=rule.auto_clear_on_focus,
             expires_epoch=(now + rule.ttl_seconds) if rule.ttl_seconds > 0 else None,
+            animation=rule.animation,
         )
 
     def start(self, rules_getter: Callable[[], tuple[bool, Sequence[ProcessAlertRule], AlertEvent | None]]) -> None:

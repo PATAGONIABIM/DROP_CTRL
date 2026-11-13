@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import ctypes
 from ctypes import wintypes
 from dataclasses import dataclass, field
@@ -14,7 +15,12 @@ import sys
 import threading
 from typing import Any, Callable, Sequence
 
-from src.compositor import PROFILES_DIR, load_lighting_preset, sanitize_preset_slug
+from src.compositor import (
+    PROFILES_DIR,
+    load_lighting_preset,
+    normalize_rule_animation_spec,
+    sanitize_preset_slug,
+)
 from src.xap_hid import LED_COUNT, LED_REGIONS, RgbaPixel
 
 DEFAULT_PROFILES_FILENAME = "app_profiles.json"
@@ -94,6 +100,7 @@ class WindowRule:
     preset_id: str = ""
     zone_colors: dict[str, list[int]] = field(default_factory=dict)
     brightness_mode: str | None = None
+    animation: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         clean_id = sanitize_preset_slug(self.id or self.name)
@@ -122,6 +129,7 @@ class WindowRule:
             raise ValueError(f"Regla '{clean_id}' debe especificar process_match o title_contains.")
         if mode == "preset" and not self.preset_id.strip():
             raise ValueError(f"Regla '{clean_id}' en modo 'preset' requiere preset_id.")
+        object.__setattr__(self, "animation", normalize_rule_animation_spec(self.animation))
 
     def matches(self, info: ForegroundWindowInfo | None) -> bool:
         """Evalua si esta regla habilitada aplica a `info`."""
@@ -181,6 +189,7 @@ class WindowRule:
             "preset_id": self.preset_id,
             "zone_colors": {k: list(v) for k, v in self.zone_colors.items()},
             "brightness_mode": self.brightness_mode,
+            "animation": copy.deepcopy(self.animation) if self.animation is not None else None,
         }
 
     @classmethod
@@ -198,6 +207,7 @@ class WindowRule:
             preset_id=str(raw.get("preset_id", "")).strip(),
             zone_colors=dict(raw.get("zone_colors") or {}),
             brightness_mode=raw.get("brightness_mode"),
+            animation=raw.get("animation"),
         )
 
 

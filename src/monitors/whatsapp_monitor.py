@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import json
@@ -16,7 +17,11 @@ import time
 from typing import Any, Callable, Sequence
 
 from src.config import DEFAULT_WHATSAPP_AUMID
-from src.compositor import PROFILES_DIR, sanitize_preset_slug
+from src.compositor import (
+    PROFILES_DIR,
+    normalize_rule_animation_spec,
+    sanitize_preset_slug,
+)
 from src.monitors.window_monitor import ForegroundWindowInfo
 from src.xap_hid import KEY_LED_INDEX, LED_COUNT, LED_REGIONS, RgbaPixel
 
@@ -128,6 +133,7 @@ class WhatsappMonitorConfig:
     )
     led_indices: list[int] = field(default_factory=list)
     led_color: list[int] | None = None
+    animation: dict[str, Any] | None = None
 
     def __post_init__(self) -> None:
         bmode = (self.backend_mode or "auto").strip().lower()
@@ -173,6 +179,8 @@ class WhatsappMonitorConfig:
         elif cleaned_leds:
             object.__setattr__(self, "led_color", list(WHATSAPP_GREEN_RGBA))
 
+        object.__setattr__(self, "animation", normalize_rule_animation_spec(self.animation))
+
     def resolve_pixels(self) -> list[RgbaPixel]:
         """Genera la mascara RGBA (alpha=0 en LEDs no asignados) para capa `whatsapp` (prioridad 400)."""
         pixels = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
@@ -208,6 +216,7 @@ class WhatsappMonitorConfig:
             "zone_colors": {k: list(v) for k, v in self.zone_colors.items()},
             "led_indices": list(self.led_indices),
             "led_color": list(self.led_color) if self.led_color else None,
+            "animation": copy.deepcopy(self.animation) if self.animation is not None else None,
         }
 
     @classmethod
@@ -233,6 +242,7 @@ class WhatsappMonitorConfig:
             ),
             led_indices=list(data.get("led_indices") or []),
             led_color=data.get("led_color"),
+            animation=data.get("animation"),
         )
 
 

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Sequence
+import copy
 from dataclasses import dataclass, field
 import json
+import math
 from pathlib import Path
 import re
-from typing import Any, Sequence
+from typing import Any
 
 from src.config import PROJECT_ROOT
 from src.xap_hid import (
@@ -28,6 +31,24 @@ DEFAULT_LAYER_PRIORITIES: dict[str, int] = {
     "alert": 300,
     "whatsapp": 400,
 }
+
+VALID_ANIMATION_EFFECTS: tuple[str, ...] = (
+    "fade_in_out",
+    "on_off",
+    "color_shift",
+    "touch_reactive",
+    "volume_meter",
+)
+VALID_ANIMATION_BLEND_MODES: tuple[str, ...] = ("alpha", "additive")
+_ANIMATION_TIMING_FLOAT_FIELDS: tuple[str, ...] = (
+    "period_ms",
+    "on_ms",
+    "off_ms",
+    "fade_in_ms",
+    "hold_ms",
+    "fade_out_ms",
+    "speed",
+)
 
 
 @dataclass(frozen=True)
@@ -90,6 +111,129 @@ def blend_rgba(bottom: RgbaPixel, top: RgbaPixel) -> RgbaPixel:
     b = (top.a * top.b + inv_a * bottom.b + 127) // 255
     a = max(bottom.a, top.a)
     return RgbaPixel(r=min(255, r), g=min(255, g), b=min(255, b), a=min(255, a))
+
+
+def blend_additive(bottom: RgbaPixel, top: RgbaPixel) -> RgbaPixel:
+    """Combina `top` sobre `bottom` mediante suma aditiva escalada por `top.a / 255`."""
+    if top.a == 0:
+        return bottom
+    if bottom.a == 0:
+        return top
+    r = min(255, bottom.r + (top.r * top.a + 127) // 255)
+    g = min(255, bottom.g + (top.g * top.a + 127) // 255)
+    b = min(255, bottom.b + (top.b * top.a + 127) // 255)
+    return RgbaPixel(r=r, g=g, b=b, a=min(255, max(bottom.a, top.a)))
+
+
+def _coerce_int_no_bool(raw: Any, name: str) -> int:
+    if isinstance(raw, bool):
+        raise ValueError(f"{name} invalido (bool): {raw}")
+    if isinstance(raw, float):
+        if not math.isfinite(raw) or not raw.is_integer():
+            raise ValueError(f"{name} debe ser entero finito: {raw}")
+        return int(raw)
+    if isinstance(raw, int):
+        return raw
+    try:
+        return int(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} entero invalido: {raw!r}") from exc
+
+
+def _validate_non_negative_number(
+    raw: Any,
+    name: str,
+    *,
+    integer_only: bool = False,
+) -> int | float:
+    if isinstance(raw, bool):
+        raise ValueError(f"{name} invalido (bool): {raw}")
+    try:
+        num = float(raw)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{name} numerico invalido: {raw!r}") from exc
+    if not math.isfinite(num) or num < 0.0:
+        raise ValueError(f"{name} debe ser un numero finito >= 0: {raw!r}")
+    if integer_only:
+        if not num.is_integer():
+            raise ValueError(f"{name} debe ser entero >= 0: {raw!r}")
+        return int(num)
+    if isinstance(raw, int):
+        return raw
+    return 0.0 if num == 0.0 else num
+
+
+def _clone_spec_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {k: _clone_spec_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_clone_spec_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(_clone_spec_value(item) for item in value)
+    return copy.copy(value)
+
+
+def _normalize_animation_timing_fields(target: dict[str, Any]) -> None:
+    for field_name in _ANIMATION_TIMING_FLOAT_FIELDS:
+        if field_name in target:
+            val = target[field_name]
+            if val is None:
+                target.pop(field_name)
+            else:
+                target[field_name] = _validate_non_negative_number(val, field_name)
+    if "repeat_count" in target:
+        val = target["repeat_count"]
+        if val is None:
+            target.pop("repeat_count")
+        else:
+            target["repeat_count"] = _validate_non_negative_number(
+                val, "repeat_count", integer_only=True
+            )
+
+
+def normalize_rule_animation_spec(raw: Any) -> dict[str, Any] | None:
+    """Valida y normaliza una especificacion declarativa `animation` sin mutar la entrada."""
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("El campo 'animation' debe ser un objeto JSON.")
+    if len(raw) == 0:
+        return None
+
+    raw_effect = raw.get("effect")
+    if raw_effect is not None and not isinstance(raw_effect, str):
+        raise ValueError(f"effect invalido en animation: {raw_effect!r}")
+    effect = ("" if raw_effect is None else raw_effect).strip().lower()
+    if effect in ("", "static", "none"):
+        return None
+    if effect not in VALID_ANIMATION_EFFECTS:
+        raise ValueError(f"effect invalido en animation: {raw_effect!r}")
+
+    normalized: dict[str, Any] = _clone_spec_value(raw)
+    normalized["effect"] = effect
+
+    if "blend_mode" in normalized:
+        raw_blend = normalized["blend_mode"]
+        if raw_blend is None:
+            normalized.pop("blend_mode")
+        else:
+            if not isinstance(raw_blend, str):
+                raise ValueError(f"blend_mode invalido en animation: {raw_blend!r}")
+            blend_mode = raw_blend.strip().lower()
+            if blend_mode not in VALID_ANIMATION_BLEND_MODES:
+                raise ValueError(f"blend_mode invalido en animation: {raw_blend!r}")
+            normalized["blend_mode"] = blend_mode
+
+    _normalize_animation_timing_fields(normalized)
+    raw_params = normalized.get("params")
+    if raw_params is not None:
+        if not isinstance(raw_params, Mapping):
+            raise ValueError("El subcampo 'animation.params' debe ser un objeto JSON.")
+        params_copy = dict(raw_params)
+        _normalize_animation_timing_fields(params_copy)
+        normalized["params"] = params_copy
+
+    return normalized
 
 
 def sanitize_preset_slug(name: str) -> str:
@@ -322,15 +466,68 @@ class FrameCompositor:
         del self.layers[name]
         return True
 
-    def compose(self) -> tuple[list[RgbaPixel], PowerBudgetReport]:
-        """Fusiona capas activas, aplica ganancia/modo de brillo y guardia USB."""
+    def compose_with_extras(
+        self,
+        extra_layers: Sequence[tuple[tuple[int, int], Sequence[RgbaPixel], str]] = (),
+    ) -> tuple[list[RgbaPixel], PowerBudgetReport]:
+        """Fusiona capas estaticas habilitadas y overlays temporales sin mutar `self.layers`."""
+        render_queue: list[tuple[tuple[int, int], str, Sequence[RgbaPixel]]] = [
+            ((layer.priority, 0), "alpha", layer.pixels)
+            for layer in self.layers.values()
+            if layer.enabled
+        ]
+
+        if extra_layers is None:
+            raw_extras: Iterable[Any] = ()
+        elif isinstance(extra_layers, (str, bytes, Mapping)) or not isinstance(extra_layers, Iterable):
+            raise ValueError(
+                "extra_layers debe ser una secuencia de (prio_pair, pixels, blend_mode)."
+            )
+        else:
+            raw_extras = extra_layers
+
+        for idx, entry in enumerate(raw_extras):
+            if (
+                isinstance(entry, (str, bytes, Mapping))
+                or not isinstance(entry, Sequence)
+                or len(entry) != 3
+            ):
+                raise ValueError(
+                    f"Capa extra #{idx} invalida: se esperaba (prio_pair, pixels, blend_mode)."
+                )
+            prio_pair, pixels, blend_mode = entry
+            if (
+                isinstance(prio_pair, (str, bytes, Mapping))
+                or not isinstance(prio_pair, Sequence)
+                or len(prio_pair) != 2
+            ):
+                raise ValueError(f"prio_pair invalido en capa extra #{idx}: {prio_pair!r}")
+            prio_key = (
+                _coerce_int_no_bool(prio_pair[0], "prio_group"),
+                _coerce_int_no_bool(prio_pair[1], "prio_sub"),
+            )
+            if isinstance(pixels, (str, bytes, Mapping)) or not isinstance(pixels, Sequence):
+                raise ValueError(f"pixels invalido en capa extra #{idx}")
+            if len(pixels) != LED_COUNT:
+                raise ValueError(
+                    f"Capa extra #{idx} debe contener exactamente {LED_COUNT} pixeles, no {len(pixels)}"
+                )
+            if not isinstance(blend_mode, str):
+                raise ValueError(f"blend_mode invalido en capa extra #{idx}: {blend_mode!r}")
+            mode = blend_mode.strip().lower()
+            if mode not in VALID_ANIMATION_BLEND_MODES:
+                raise ValueError(f"blend_mode invalido en capa extra #{idx}: {blend_mode!r}")
+            render_queue.append((prio_key, mode, pixels))
+
+        render_queue.sort(key=lambda item: item[0])
+
         merged = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
-        ordered = sorted(self.layers.values(), key=lambda layer: layer.priority)
-        for layer in ordered:
-            if not layer.enabled:
-                continue
-            for idx, px in enumerate(layer.pixels):
-                merged[idx] = blend_rgba(merged[idx], px)
+        for _, mode, layer_pixels in render_queue:
+            blender = blend_additive if mode == "additive" else blend_rgba
+            for led_idx, px in enumerate(layer_pixels):
+                if px.a == 0:
+                    continue
+                merged[led_idx] = blender(merged[led_idx], px)
 
         return apply_brightness_and_budget(
             merged,
@@ -338,6 +535,10 @@ class FrameCompositor:
             max_power_budget_pct=self.max_power_budget_pct,
             master_gain=self.master_gain,
         )
+
+    def compose(self) -> tuple[list[RgbaPixel], PowerBudgetReport]:
+        """Fusiona capas activas, aplica ganancia/modo de brillo y guardia USB."""
+        return self.compose_with_extras(())
 
     def describe_layers(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
