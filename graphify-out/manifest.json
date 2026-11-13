@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794586620.7295039,
-    "seen": 1794588222.645784,
-    "ast_hash": "0c36f644c80face66f019759d58b4d4e",
+    "mtime": 1794589036.3454711,
+    "seen": 1794589052.1935656,
+    "ast_hash": "74a7c9dd1ed4283e433c1d6ce1920ecc",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/bridge_server.py": {
-    "mtime": 1794588193.5690186,
-    "seen": 1794588222.645784,
-    "ast_hash": "eded1f42c89a871c6981ef7f7ee11c99",
+    "mtime": 1794588944.0992136,
+    "seen": 1794589052.1935656,
+    "ast_hash": "3b80be7c89dc769282acb68e2108cbc2",
     "semantic_hash": ""
   },
   "tests/test_bridge_server.py": {
@@ -96,15 +96,15 @@
     "semantic_hash": ""
   },
   "web/core.js": {
-    "mtime": 1794588140.7071023,
-    "seen": 1794588222.645784,
-    "ast_hash": "397e0aeee89bfb33ead06822eda3dbdb",
+    "mtime": 1794588826.0444393,
+    "seen": 1794589052.1935656,
+    "ast_hash": "195e428cbacee7e52c20d38ee65dd5d9",
     "semantic_hash": ""
   },
   "web/index.html": {
-    "mtime": 1794586622.0871682,
-    "seen": 1794588222.645784,
-    "ast_hash": "397e06805f85232955f667224db78045",
+    "mtime": 1794588719.0045352,
+    "seen": 1794589052.1935656,
+    "ast_hash": "abb8bd36312d2d84037d6cd8b3e9a9c8",
     "semantic_hash": ""
   },
   "scripts/smoke_test_etapa3.py": {
@@ -126,15 +126,15 @@
     "semantic_hash": ""
   },
   "web/brightness.html": {
-    "mtime": 1794586621.7653196,
-    "seen": 1794588222.645784,
-    "ast_hash": "0aeff89d0247f2a4b83db462dd705e8a",
+    "mtime": 1794588722.943634,
+    "seen": 1794589052.1935656,
+    "ast_hash": "b4b7320a61a1f92c22a14ce4f653765e",
     "semantic_hash": ""
   },
   "web/lighting.html": {
-    "mtime": 1794586622.2622824,
-    "seen": 1794588222.645784,
-    "ast_hash": "e3a47497925b97592f990e13c2c5c0d9",
+    "mtime": 1794588721.1131427,
+    "seen": 1794589052.1935656,
+    "ast_hash": "57815dd24f336905f1d88a4ccfa201d3",
     "semantic_hash": ""
   },
   "profiles/lighting_nec.json": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "web/profiles.html": {
-    "mtime": 1794586622.4550045,
-    "seen": 1794588222.645784,
-    "ast_hash": "28bada421980665c8e3c2198bb0a00fb",
+    "mtime": 1794588724.900834,
+    "seen": 1794589052.1935656,
+    "ast_hash": "dc8775dfc5c02d79f255f97e6eab7539",
     "semantic_hash": ""
   },
   "profiles/lighting_nec_2_capas.json": {
@@ -198,21 +198,51 @@
     "semantic_hash": ""
   },
   "src/monitors/process_monitor.py": {
-    "mtime": 1794588100.3731148,
-    "seen": 1794588222.645784,
+    "mtime": 1794588224.8453176,
+    "seen": 1794589052.1935656,
     "ast_hash": "e87ee54972a8a6b8a12900ce5be23b31",
     "semantic_hash": ""
   },
   "tests/test_process_monitor.py": {
-    "mtime": 1794588102.8479304,
-    "seen": 1794588222.645784,
+    "mtime": 1794588224.9663148,
+    "seen": 1794589052.1935656,
     "ast_hash": "5576c540160351537ab805517537a05b",
     "semantic_hash": ""
   },
   "web/alerts.html": {
-    "mtime": 1794588104.9954412,
-    "seen": 1794588222.645784,
-    "ast_hash": "539d946aab9de219968ad9f5daabb2c9",
+    "mtime": 1794588726.91954,
+    "seen": 1794589052.1935656,
+    "ast_hash": "6074d7b8f1a9946c59eb6670e94ea48e",
+    "semantic_hash": ""
+  },
+  "profiles/whatsapp_config.json": {
+    "mtime": 1794588916.2704475,
+    "seen": 1794589052.1935656,
+    "ast_hash": "93b45f79cba697f5d8cff1da76686441",
+    "semantic_hash": ""
+  },
+  "scripts/smoke_test_etapa6.py": {
+    "mtime": 1794588903.2881286,
+    "seen": 1794589052.1935656,
+    "ast_hash": "79e862acc267aff33312666345ddb8c9",
+    "semantic_hash": ""
+  },
+  "src/monitors/whatsapp_monitor.py": {
+    "mtime": 1794588493.4411657,
+    "seen": 1794589052.1935656,
+    "ast_hash": "6393601fcdbe1aed6a38492fca9bb230",
+    "semantic_hash": ""
+  },
+  "tests/test_whatsapp_monitor.py": {
+    "mtime": 1794588975.5293708,
+    "seen": 1794589052.1935656,
+    "ast_hash": "a5fc8ec60ba980d9d656b97aa5005edb",
+    "semantic_hash": ""
+  },
+  "web/whatsapp.html": {
+    "mtime": 1794588717.3021824,
+    "seen": 1794589052.1935656,
+    "ast_hash": "50a04f97a7a70fca4991edb900ff3b13",
     "semantic_hash": ""
   }
 }

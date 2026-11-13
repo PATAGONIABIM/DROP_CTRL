@@ -285,6 +285,14 @@
       const data = parseData(ev);
       if (data && handlers.onAlertsUpdated) handlers.onAlertsUpdated(data);
     });
+    source.addEventListener("whatsapp_updated", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onWhatsappUpdated) handlers.onWhatsappUpdated(data);
+    });
+    source.addEventListener("whatsapp_notification", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onWhatsappNotification) handlers.onWhatsappNotification(data);
+    });
     source.addEventListener("log", (ev) => {
       const data = parseData(ev);
       if (data && handlers.onLog) handlers.onLog(data);
@@ -545,6 +553,12 @@
       },
       onAlertsUpdated: (data) => {
         if (cb.onAlertsUpdated) cb.onAlertsUpdated(data);
+      },
+      onWhatsappUpdated: (data) => {
+        if (cb.onWhatsappUpdated) cb.onWhatsappUpdated(data);
+      },
+      onWhatsappNotification: (data) => {
+        if (cb.onWhatsappNotification) cb.onWhatsappNotification(data);
       },
       onLog: (entry) => prependLog(els.logBody, entry, 120),
     });
@@ -2616,6 +2630,412 @@
     ctrl.loadBase();
   }
 
+  function initWhatsappPage() {
+    const els = Object.assign(readCommonElements(), {
+      waAutoEnabledCheck: document.getElementById("waAutoEnabledCheck"),
+      waBackendSelect: document.getElementById("waBackendSelect"),
+      waPollInput: document.getElementById("waPollInput"),
+      waTtlInput: document.getElementById("waTtlInput"),
+      waBrightnessSelect: document.getElementById("waBrightnessSelect"),
+      waAutoClearCheck: document.getElementById("waAutoClearCheck"),
+      waAnyWhatsappCheck: document.getElementById("waAnyWhatsappCheck"),
+      waAumidInput: document.getElementById("waAumidInput"),
+      waLedIndicesInput: document.getElementById("waLedIndicesInput"),
+      waLedColorInput: document.getElementById("waLedColorInput"),
+      waStatusText: document.getElementById("waStatusText"),
+      waBackendActive: document.getElementById("waBackendActive"),
+      waWinrtStatus: document.getElementById("waWinrtStatus"),
+      waCountIds: document.getElementById("waCountIds"),
+      waFallbackReason: document.getElementById("waFallbackReason"),
+      wazCheckIndicators: document.getElementById("wazCheckIndicators"),
+      wazColorIndicators: document.getElementById("wazColorIndicators"),
+      wazCheckUnderglow: document.getElementById("wazCheckUnderglow"),
+      wazColorUnderglow: document.getElementById("wazColorUnderglow"),
+      wazCheckFrow: document.getElementById("wazCheckFrow"),
+      wazColorFrow: document.getElementById("wazColorFrow"),
+      wazCheckWasd: document.getElementById("wazCheckWasd"),
+      wazColorWasd: document.getElementById("wazColorWasd"),
+      wazCheckArrows: document.getElementById("wazCheckArrows"),
+      wazColorArrows: document.getElementById("wazColorArrows"),
+      wazCheckKeys: document.getElementById("wazCheckKeys"),
+      wazColorKeys: document.getElementById("wazColorKeys"),
+      btnSaveWaConfig: document.getElementById("btnSaveWaConfig"),
+      btnAckWa: document.getElementById("btnAckWa"),
+      btnProbeWinrt: document.getElementById("btnProbeWinrt"),
+      btnProbeSqlite: document.getElementById("btnProbeSqlite"),
+      waHandlersBadge: document.getElementById("waHandlersBadge"),
+      waHandlersTableBody: document.getElementById("waHandlersTableBody"),
+      waPrivacyMode: document.getElementById("waPrivacyMode"),
+      waLayerSummary: document.getElementById("waLayerSummary"),
+      waDbPath: document.getElementById("waDbPath"),
+      waForegroundWindow: document.getElementById("waForegroundWindow"),
+      waLastEventUtc: document.getElementById("waLastEventUtc"),
+    });
+
+    const zoneWidgets = [
+      { zone: "indicators", check: els.wazCheckIndicators, color: els.wazColorIndicators, def: "#25d366" },
+      { zone: "underglow", check: els.wazCheckUnderglow, color: els.wazColorUnderglow, def: "#25d366" },
+      { zone: "f_row", check: els.wazCheckFrow, color: els.wazColorFrow, def: "#25d366" },
+      { zone: "wasd", check: els.wazCheckWasd, color: els.wazColorWasd, def: "#00e676" },
+      { zone: "arrows", check: els.wazCheckArrows, color: els.wazColorArrows, def: "#00e676" },
+      { zone: "keys", check: els.wazCheckKeys, color: els.wazColorKeys, def: "#25d366" },
+    ];
+
+    let formSynced = false;
+    let initialLoaded = false;
+
+    function parseLedIndicesText(rawText) {
+      const tokens = String(rawText || "")
+        .split(/[\s,;]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const out = [];
+      for (const tok of tokens) {
+        const n = Number(tok);
+        if (Number.isInteger(n) && n >= 0 && n <= 118 && !out.includes(n)) {
+          out.push(n);
+        }
+      }
+      return out;
+    }
+
+    function populateFormFromConfig(cfg) {
+      if (!cfg) return;
+      if (els.waAutoEnabledCheck) els.waAutoEnabledCheck.checked = Boolean(cfg.auto_enabled);
+      if (els.waBackendSelect) els.waBackendSelect.value = cfg.backend_mode || "auto";
+      if (els.waPollInput) els.waPollInput.value = String(cfg.poll_interval_s || 1.5);
+      if (els.waTtlInput) els.waTtlInput.value = String(cfg.ttl_seconds || 0);
+      if (els.waBrightnessSelect) els.waBrightnessSelect.value = cfg.brightness_mode || "";
+      if (els.waAutoClearCheck) els.waAutoClearCheck.checked = cfg.auto_clear_on_focus !== false;
+      if (els.waAnyWhatsappCheck) els.waAnyWhatsappCheck.checked = cfg.include_any_whatsapp !== false;
+      if (els.waAumidInput) els.waAumidInput.value = cfg.aumid || "";
+      if (els.waLedIndicesInput) {
+        els.waLedIndicesInput.value = Array.isArray(cfg.led_indices) ? cfg.led_indices.join(", ") : "";
+      }
+      if (els.waLedColorInput && Array.isArray(cfg.led_color)) {
+        els.waLedColorInput.value = rgbToHex(cfg.led_color[0], cfg.led_color[1], cfg.led_color[2]);
+      }
+      const zmap = cfg.zone_colors || {};
+      for (const w of zoneWidgets) {
+        const rgba = zmap[w.zone];
+        if (w.check) w.check.checked = Boolean(rgba);
+        if (w.color) {
+          w.color.value = rgba ? rgbToHex(rgba[0], rgba[1], rgba[2]) : w.def;
+        }
+      }
+      formSynced = true;
+    }
+
+    function readConfigFromForm() {
+      const zoneColors = {};
+      for (const w of zoneWidgets) {
+        if (w.check && w.check.checked && w.color) {
+          zoneColors[w.zone] = hexToRgba(w.color.value, 255);
+        }
+      }
+      const ledIndices = parseLedIndicesText(els.waLedIndicesInput ? els.waLedIndicesInput.value : "");
+      const ledColor = els.waLedColorInput ? hexToRgba(els.waLedColorInput.value, 255) : [37, 211, 102, 255];
+      return {
+        auto_enabled: els.waAutoEnabledCheck ? els.waAutoEnabledCheck.checked : false,
+        backend_mode: els.waBackendSelect ? els.waBackendSelect.value : "auto",
+        poll_interval_s: Number(els.waPollInput ? els.waPollInput.value : 1.5) || 1.5,
+        ttl_seconds: Number(els.waTtlInput ? els.waTtlInput.value : 0) || 0,
+        brightness_mode: els.waBrightnessSelect && els.waBrightnessSelect.value ? els.waBrightnessSelect.value : null,
+        auto_clear_on_focus: els.waAutoClearCheck ? els.waAutoClearCheck.checked : true,
+        include_any_whatsapp: els.waAnyWhatsappCheck ? els.waAnyWhatsappCheck.checked : true,
+        aumid: els.waAumidInput ? els.waAumidInput.value.trim() : "",
+        zone_colors: zoneColors,
+        led_indices: ledIndices,
+        led_color: ledIndices.length > 0 ? ledColor : null,
+      };
+    }
+
+    function renderHandlersTable(handlers) {
+      if (!els.waHandlersTableBody) return;
+      els.waHandlersTableBody.innerHTML = "";
+      const list = Array.isArray(handlers) ? handlers : [];
+      if (els.waHandlersBadge) {
+        els.waHandlersBadge.textContent = `[${list.length} HANDLERS]`;
+      }
+      if (list.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 4;
+        td.className = "mono";
+        td.textContent = "Sin handlers WhatsApp detectados en wpndatabase.db.";
+        tr.appendChild(td);
+        els.waHandlersTableBody.appendChild(tr);
+        return;
+      }
+
+      for (const h of list) {
+        const tr = document.createElement("tr");
+
+        const tdId = document.createElement("td");
+        tdId.className = "mono";
+        tdId.textContent = `#${h.record_id}`;
+
+        const tdAumid = document.createElement("td");
+        tdAumid.className = "mono-break";
+        tdAumid.textContent = h.aumid || "--";
+
+        const tdType = document.createElement("td");
+        tdType.className = "mono";
+        tdType.textContent = h.handler_type || "--";
+
+        const tdAct = document.createElement("td");
+        const btnUse = document.createElement("button");
+        btnUse.type = "button";
+        btnUse.className = "btn btn-sm";
+        btnUse.textContent = "USAR AUMID";
+        btnUse.addEventListener("click", () => {
+          if (els.waAumidInput) els.waAumidInput.value = h.aumid || "";
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[AUMID] Seleccionado ${h.aumid}. Pulsa GUARDAR CONFIGURACION.`;
+          }
+        });
+        tdAct.appendChild(btnUse);
+
+        tr.append(tdId, tdAumid, tdType, tdAct);
+        els.waHandlersTableBody.appendChild(tr);
+      }
+    }
+
+    function renderForegroundWindow(win) {
+      if (!els.waForegroundWindow) return;
+      if (!win) {
+        els.waForegroundWindow.textContent = "--";
+        return;
+      }
+      els.waForegroundWindow.textContent = `${win.process_name || "--"} // ${win.window_title || "(sin titulo)"}`;
+    }
+
+    function applyWhatsappSnapshot(data, forceFormSync) {
+      if (!data) return;
+      if (data.config && (forceFormSync || !formSynced)) {
+        populateFormFromConfig(data.config);
+      } else if (data.config && els.waAutoEnabledCheck) {
+        els.waAutoEnabledCheck.checked = Boolean(data.config.auto_enabled);
+      }
+
+      const rt = data.runtime || {};
+      const pending = Boolean(rt.pending);
+      const unread = Number(rt.unread_count || 0);
+      const simCount = Number(rt.simulated_count || 0);
+
+      if (els.waStatusText) {
+        if (pending) {
+          els.waStatusText.textContent = simCount > 0
+            ? `[AVISO SIMULADO EN RAM · ${unread} PENDIENTE(S)]`
+            : `[AVISO WHATSAPP ACTIVO · ${unread} PENDIENTE(S)]`;
+        } else {
+          els.waStatusText.textContent = "[SIN AVISOS PENDIENTES]";
+        }
+      }
+      if (els.waBackendActive) {
+        const mon = rt.monitor_running ? "HILO OK" : "DETENIDO";
+        els.waBackendActive.textContent = `${String(rt.backend_active || "idle").toUpperCase()} · ${mon}`;
+      }
+      if (els.waWinrtStatus) {
+        els.waWinrtStatus.textContent = String(rt.winrt_access_status || "Unknown");
+      }
+      if (els.waCountIds) {
+        const ids = Array.isArray(rt.active_notification_ids) ? rt.active_notification_ids : [];
+        els.waCountIds.textContent = ids.length
+          ? `${unread} pendiente(s) · IDs [${ids.join(", ")}]`
+          : `${unread} pendiente(s) · vistas=${rt.seen_ids_count || 0}`;
+      }
+      if (els.waFallbackReason) {
+        els.waFallbackReason.textContent = rt.fallback_reason
+          ? `${rt.fallback_reason} (sin lectura de mensajes)`
+          : "Operacion normal sin lectura de Payload/Visual ni textos de chat.";
+      }
+      if (els.waPrivacyMode && data.privacy_mode) {
+        els.waPrivacyMode.textContent = `${data.privacy_mode} (sin Payload/Visual)`;
+      }
+      if (els.waLayerSummary && data.layer) {
+        const lyr = data.layer;
+        els.waLayerSummary.textContent = lyr.enabled
+          ? `whatsapp (prioridad ${lyr.priority || 400}) · ACTIVA (${lyr.lit_count || 0} LEDs)`
+          : `whatsapp (prioridad ${lyr.priority || 400}) · transparente (alpha=0)`;
+      }
+      if (els.waDbPath && data.wpn_db_path) {
+        els.waDbPath.textContent = data.wpn_db_path;
+      }
+      if (data.current_window !== undefined) {
+        renderForegroundWindow(data.current_window);
+      }
+      if (els.waLastEventUtc) {
+        const evT = rt.last_event_utc || "--";
+        const clT = rt.last_cleared_utc || "--";
+        els.waLastEventUtc.textContent = `evento: ${evT} | limpio: ${clT}`;
+      }
+      if (Array.isArray(data.handlers)) {
+        renderHandlersTable(data.handlers);
+      }
+    }
+
+    async function refreshWhatsapp(includeHandlers, forceFormSync) {
+      const q = includeHandlers ? "?handlers=1" : "?handlers=0";
+      try {
+        const data = await apiFetch(`/api/whatsapp${q}`, null, "waGet");
+        applyWhatsappSnapshot(data, Boolean(forceFormSync));
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      }
+    }
+
+    async function runWhatsappEvaluate(body, abortKey, noticeBuilder) {
+      try {
+        const res = await apiFetch(
+          "/api/whatsapp/evaluate",
+          { method: "POST", body },
+          abortKey
+        );
+        applyWhatsappSnapshot(res, false);
+        if (els.actionNotice && noticeBuilder) {
+          els.actionNotice.textContent = noticeBuilder(res);
+        }
+        return res;
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[AVISO] ${err.message}`;
+        }
+        return null;
+      }
+    }
+
+    const ctrl = createSharedController(els, {
+      onLoaded: async () => {
+        if (!initialLoaded) {
+          initialLoaded = true;
+          await refreshWhatsapp(true, true);
+        }
+      },
+      onWindowChanged: (data) => {
+        if (data && data.window !== undefined) renderForegroundWindow(data.window);
+      },
+      onWhatsappUpdated: (data) => applyWhatsappSnapshot(data, false),
+      onWhatsappNotification: (data) => {
+        if (!els.actionNotice || !data) return;
+        if (data.pending) {
+          els.actionNotice.textContent = `[WHATSAPP] ${data.unread_count || 1} aviso(s) en RAM (${data.tx_packets || 0} tramas).`;
+        } else {
+          els.actionNotice.textContent = `[WHATSAPP] Capa whatsapp despejada en RAM (${data.tx_packets || 0} tramas).`;
+        }
+      },
+    });
+
+    if (els.waAutoEnabledCheck) {
+      els.waAutoEnabledCheck.addEventListener("change", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/whatsapp/config",
+            { method: "POST", body: { auto_enabled: els.waAutoEnabledCheck.checked } },
+            "waToggle"
+          );
+          applyWhatsappSnapshot(res, false);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = els.waAutoEnabledCheck.checked
+              ? "[MONITOR WHATSAPP ACTIVO] Sondeando WinRT / SQLite RO sin leer mensajes."
+              : "[MONITOR WHATSAPP EN PAUSA]";
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnSaveWaConfig) {
+      els.btnSaveWaConfig.addEventListener("click", async () => {
+        try {
+          const cfg = readConfigFromForm();
+          const res = await apiFetch(
+            "/api/whatsapp/config",
+            { method: "POST", body: cfg },
+            "waSave"
+          );
+          applyWhatsappSnapshot(res, true);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = "[GUARDADO] Configuracion WhatsApp guardada en profiles/whatsapp_config.json.";
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnApply) {
+      els.btnApply.addEventListener("click", async () => {
+        const cfg = readConfigFromForm();
+        await runWhatsappEvaluate(
+          { action: "test_visual", config: cfg, count: 1, require_device: true },
+          "waTest",
+          (res) => `[PRUEBA RAM] Capa whatsapp proyectada (${res.tx_packets || 0} tramas, 0 EEPROM).`
+        );
+      });
+    }
+
+    if (els.btnAckWa) {
+      els.btnAckWa.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/whatsapp/ack",
+            { method: "POST", body: { reason: "Aviso WhatsApp marcado como visto en UI" } },
+            "waAck"
+          );
+          applyWhatsappSnapshot(res, false);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[CAPA WHATSAPP DESPEJADA] (${res.tx_packets || 0} tramas en RAM).`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnProbeWinrt) {
+      els.btnProbeWinrt.addEventListener("click", async () => {
+        await runWhatsappEvaluate(
+          { action: "probe_winrt" },
+          "waWinrt",
+          (res) => {
+            const snap = res.snapshot || {};
+            return `[WINRT] access=${snap.access_status || "--"} · whatsapp=${snap.unread_count || 0} · total_toast=${snap.total_system_toasts || 0}`;
+          }
+        );
+      });
+    }
+
+    if (els.btnProbeSqlite) {
+      els.btnProbeSqlite.addEventListener("click", async () => {
+        await runWhatsappEvaluate(
+          { action: "probe_sqlite" },
+          "waSqlite",
+          (res) => {
+            const snap = res.snapshot || {};
+            return `[SQLITE RO] access=${snap.access_status || "--"} · whatsapp=${snap.unread_count || 0} · total_toast=${snap.total_system_toasts || 0}`;
+          }
+        );
+      });
+    }
+
+    if (els.btnRefresh) {
+      els.btnRefresh.addEventListener("click", async () => {
+        await refreshWhatsapp(true, false);
+        await runWhatsappEvaluate(
+          { action: "poll" },
+          "waPoll",
+          (res) => `[SONDEO] backend=${(res.runtime && res.runtime.backend_active) || "--"} · pendientes=${(res.runtime && res.runtime.unread_count) || 0}`
+        );
+      });
+    }
+
+    ctrl.loadBase();
+  }
+
   global.CtrlStudio = {
     apiFetch,
     hexToRgba,
@@ -2632,6 +3052,7 @@
     initBrightnessPage,
     initProfilesPage,
     initAlertsPage,
+    initWhatsappPage,
   };
 })(window);
 

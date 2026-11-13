@@ -52,6 +52,16 @@ from src.monitors.window_monitor import (
     save_window_profiles_store,
     select_matching_rule,
 )
+from src.monitors.whatsapp_monitor import (
+    WhatsappMonitor,
+    WhatsappMonitorConfig,
+    WhatsappNotificationSnapshot,
+    get_wpn_database_path,
+    is_whatsapp_window,
+    list_whatsapp_handlers_sqlite_ro,
+    load_whatsapp_config_store,
+    save_whatsapp_config_store,
+)
 from src.config import (
     PROJECT_ROOT,
     AppConfig,
@@ -283,6 +293,9 @@ class BridgeState:
         processes_provider: Callable[[int], list[RunningProcessInfo]] | None = None,
         dialogs_provider: Callable[[int], list[ActionDialogInfo]] | None = None,
         exit_code_provider: Callable[[int], tuple[bool, int | None]] | None = None,
+        whatsapp_winrt_provider: Callable[[str, bool], WhatsappNotificationSnapshot] | None = None,
+        whatsapp_sqlite_provider: Callable[[str, bool], WhatsappNotificationSnapshot] | None = None,
+        whatsapp_handlers_provider: Callable[[], list[dict[str, Any]]] | None = None,
         web_dir: Path | None = None,
         profiles_dir: Path | None = None,
         bus: EventBus | None = None,
@@ -304,6 +317,9 @@ class BridgeState:
         self._processes_provider = processes_provider or enumerate_running_processes_win32
         self._dialogs_provider = dialogs_provider or enumerate_action_dialogs_win32
         self._exit_code_provider = exit_code_provider or query_process_exit_code_win32
+        self._whatsapp_handlers_provider = (
+            whatsapp_handlers_provider or list_whatsapp_handlers_sqlite_ro
+        )
         self._client: CtrlV2XapClient | None = None
         self._layout = get_physical_layout()
 
@@ -352,6 +368,20 @@ class BridgeState:
             poll_interval_s=1.0,
         )
 
+        self._whatsapp_config: WhatsappMonitorConfig = load_whatsapp_config_store(
+            self.profiles_dir,
+            default_aumid=self.config.whatsapp_aumid,
+            default_poll_s=self.config.whatsapp_poll_seconds,
+        )
+        self._whatsapp_monitor = WhatsappMonitor(
+            self._on_whatsapp_state_change,
+            winrt_provider=whatsapp_winrt_provider,
+            sqlite_provider=whatsapp_sqlite_provider,
+        )
+        self._whatsapp_require_device: bool = False
+        self._whatsapp_preview_config: WhatsappMonitorConfig | None = None
+        self._last_whatsapp_sync: dict[str, Any] = {"tx_packets": 0}
+
         self._last_connected: bool | None = None
         self._last_bootloader: bool | None = None
         self._status_cache: dict[str, Any] = self._build_disconnected_status(False)
@@ -376,9 +406,16 @@ class BridgeState:
     def stop_process_monitor(self) -> None:
         self._process_monitor.stop()
 
+    def start_whatsapp_monitor(self) -> None:
+        self._whatsapp_monitor.start(lambda: self._whatsapp_config)
+
+    def stop_whatsapp_monitor(self) -> None:
+        self._whatsapp_monitor.stop()
+
     def close(self) -> None:
         self.stop_window_monitor()
         self.stop_process_monitor()
+        self.stop_whatsapp_monitor()
         with self._lock:
             self._drop_client()
 
@@ -843,6 +880,12 @@ class BridgeState:
                 priority=200,
                 enabled=False,
             )
+            self.compositor.set_layer_pixels(
+                "whatsapp",
+                [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+                priority=400,
+                enabled=False,
+            )
             self.compositor.set_layer_pixels("base", self._overlay_cache[0], enabled=True)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             pixels = self._overlay_cache.get(
@@ -857,6 +900,7 @@ class BridgeState:
             }
             self.bus.publish("overlay_stopped", result)
             self.bus.publish("profiles_updated", self.get_profiles_payload(include_open_windows=False))
+            self.bus.publish("whatsapp_updated", self.get_whatsapp_payload(include_handlers=False))
             self.append_log("INFO", "OVERLAY", f"Overlay detenido en RAM ({action}, capa={layer})")
             return result
 
@@ -1446,12 +1490,28 @@ class BridgeState:
         *,
         require_device: bool = False,
     ) -> bool:
+        cleared = False
+        if (
+            info is not None
+            and self._whatsapp_config.auto_clear_on_focus
+            and is_whatsapp_window(info)
+        ):
+            prev_req = self._whatsapp_require_device
+            self._whatsapp_require_device = require_device
+            try:
+                res = self._whatsapp_monitor.mark_seen_and_clear(
+                    reason=f"WhatsApp enfocado ({info.process_name or 'WhatsApp'})"
+                )
+            finally:
+                self._whatsapp_require_device = prev_req
+            if res.get("changed"):
+                cleared = True
         if (
             info is None
             or self._active_alert is None
             or not self._active_alert.auto_clear_on_focus
         ):
-            return False
+            return cleared
         focus_matches_hwnd = self._active_alert.hwnd > 0 and info.hwnd == self._active_alert.hwnd
         focus_matches_proc = bool(
             self._active_alert.process_name
@@ -1459,7 +1519,7 @@ class BridgeState:
             and info.process_name.lower() == self._active_alert.process_name.lower()
         )
         if not (focus_matches_hwnd or focus_matches_proc):
-            return False
+            return cleared
         self._clear_active_alert_locked(
             reason=f"Alerta limpiada al enfocar {info.process_name or info.hwnd}",
             require_device=require_device,
@@ -2188,6 +2248,294 @@ class BridgeState:
             snapshot = self.get_alerts_payload(include_processes=False)
             return {"fired_count": len(fired), **snapshot}
 
+    def _on_whatsapp_state_change(self, event_payload: dict[str, Any]) -> None:
+        with self._lock:
+            pending = bool(event_payload.get("pending", False))
+            event_name = str(event_payload.get("event", "triggered"))
+            unread = int(event_payload.get("unread_count", 0) or 0)
+            source_tag = str(event_payload.get("source", "MONITOR"))
+            if pending:
+                msg = f"WhatsApp: {unread} aviso(s) pendiente(s) [{source_tag}]"
+            else:
+                msg = str(event_payload.get("reason", "Aviso WhatsApp despejado"))
+            sync_res = self._sync_whatsapp_layer_locked(
+                pending=pending,
+                require_device=self._whatsapp_require_device,
+                log_message=msg,
+                config_override=self._whatsapp_preview_config,
+            )
+            self._last_whatsapp_sync = {"tx_packets": int(sync_res.get("tx_packets", 0))}
+            self.bus.publish(
+                "whatsapp_notification",
+                {
+                    "event": event_name,
+                    "pending": pending,
+                    "unread_count": unread,
+                    "backend_active": event_payload.get("backend_active", "idle"),
+                    "tx_packets": sync_res.get("tx_packets", 0),
+                    "timestamp_utc": utc_now_iso(),
+                },
+            )
+
+    def _sync_whatsapp_layer_locked(
+        self,
+        *,
+        pending: bool,
+        require_device: bool = False,
+        log_message: str = "",
+        config_override: WhatsappMonitorConfig | None = None,
+    ) -> dict[str, Any]:
+        cfg = config_override or self._whatsapp_config
+        if pending:
+            pixels = cfg.resolve_pixels()
+            self.compositor.set_layer_pixels("whatsapp", pixels, priority=400, enabled=True)
+            if cfg.brightness_mode:
+                self.compositor.set_brightness_controls(brightness_mode=cfg.brightness_mode)
+                self._brightness_mode = self.compositor.brightness_mode
+            msg = log_message or "Capa whatsapp activada en RAM"
+        else:
+            self.compositor.set_layer_pixels(
+                "whatsapp",
+                [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+                priority=400,
+                enabled=False,
+            )
+            msg = log_message or "Capa whatsapp desactivada en RAM"
+
+        overlay_res = self._sync_composed_to_ram(
+            auto_enable=True,
+            require_device=require_device,
+            log_source="WHATSAPP",
+            log_message=msg,
+        )
+        snapshot = self.get_whatsapp_payload(include_handlers=False)
+        self.bus.publish("whatsapp_updated", snapshot)
+        return {**overlay_res, **snapshot}
+
+    def get_whatsapp_payload(self, *, include_handlers: bool = True) -> dict[str, Any]:
+        with self._lock:
+            runtime = self._whatsapp_monitor.get_runtime_state()
+            cfg = self._whatsapp_config.to_dict()
+            wa_layer = self.compositor.layers.get("whatsapp")
+            layer_state = {
+                "enabled": bool(wa_layer.enabled) if wa_layer else False,
+                "priority": (
+                    wa_layer.priority
+                    if wa_layer
+                    else DEFAULT_LAYER_PRIORITIES["whatsapp"]
+                ),
+                "lit_count": sum(1 for px in wa_layer.pixels if px.a > 0) if wa_layer else 0,
+            }
+            current_window = self._current_window.to_dict() if self._current_window else None
+        handlers = self._whatsapp_handlers_provider() if include_handlers else []
+        return {
+            "config": cfg,
+            "runtime": runtime,
+            "layer": layer_state,
+            "handlers": handlers,
+            "current_window": current_window,
+            "wpn_db_path": str(get_wpn_database_path()),
+            "privacy_mode": "metadata_only",
+        }
+
+    def update_whatsapp_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(payload, dict):
+            raise ValueError("El payload de configuracion WhatsApp debe ser JSON objeto.")
+        require_device = bool(payload.get("require_device", False))
+        with self._lock:
+            merged = self._whatsapp_config.to_dict()
+            for key in (
+                "auto_enabled",
+                "backend_mode",
+                "aumid",
+                "include_any_whatsapp",
+                "poll_interval_s",
+                "auto_clear_on_focus",
+                "ttl_seconds",
+                "brightness_mode",
+                "led_indices",
+                "led_color",
+            ):
+                if key in payload:
+                    merged[key] = payload[key]
+            if "zone_colors" in payload:
+                merged["zone_colors"] = dict(payload.get("zone_colors") or {})
+
+            new_cfg = WhatsappMonitorConfig.from_dict(merged)
+            self._whatsapp_config = new_cfg
+            save_whatsapp_config_store(new_cfg, self.profiles_dir)
+
+            runtime = self._whatsapp_monitor.get_runtime_state()
+            sync_info: dict[str, Any] = {"tx_packets": 0}
+            if not new_cfg.auto_enabled and runtime.get("pending"):
+                prev_req = self._whatsapp_require_device
+                self._whatsapp_require_device = require_device
+                self._last_whatsapp_sync = {"tx_packets": 0}
+                try:
+                    self._whatsapp_monitor.mark_seen_and_clear(
+                        reason="Monitor WhatsApp desactivado"
+                    )
+                    sync_info = dict(self._last_whatsapp_sync)
+                finally:
+                    self._whatsapp_require_device = prev_req
+            elif new_cfg.auto_enabled and runtime.get("pending"):
+                sync_res = self._sync_whatsapp_layer_locked(
+                    pending=True,
+                    require_device=require_device,
+                    log_message="Capa whatsapp actualizada tras guardar configuracion",
+                )
+                sync_info = {"tx_packets": int(sync_res.get("tx_packets", 0))}
+            else:
+                self.append_log(
+                    "INFO",
+                    "WHATSAPP",
+                    (
+                        f"Config WhatsApp guardada (auto={'ON' if new_cfg.auto_enabled else 'OFF'}, "
+                        f"backend={new_cfg.backend_mode}, poll={new_cfg.poll_interval_s}s)"
+                    ),
+                )
+
+            snapshot = self.get_whatsapp_payload(include_handlers=False)
+            self.bus.publish("whatsapp_updated", snapshot)
+            return {**sync_info, **snapshot}
+
+    def acknowledge_whatsapp(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        opts = payload or {}
+        reason = (
+            str(opts.get("reason", "Aviso WhatsApp reconocido por usuario")).strip()
+            or "Aviso WhatsApp reconocido por usuario"
+        )
+        require_device = bool(opts.get("require_device", False))
+        with self._lock:
+            prev_req = self._whatsapp_require_device
+            self._whatsapp_require_device = require_device
+            self._last_whatsapp_sync = {"tx_packets": 0}
+            try:
+                clear_res = self._whatsapp_monitor.mark_seen_and_clear(reason=reason)
+                sync_info = dict(self._last_whatsapp_sync)
+            finally:
+                self._whatsapp_require_device = prev_req
+
+            wa_layer = self.compositor.layers.get("whatsapp")
+            if not clear_res.get("changed") and wa_layer is not None and wa_layer.enabled:
+                layer_sync = self._sync_whatsapp_layer_locked(
+                    pending=False,
+                    require_device=require_device,
+                    log_message=reason,
+                )
+                sync_info = {"tx_packets": int(layer_sync.get("tx_packets", 0))}
+            else:
+                snapshot = self.get_whatsapp_payload(include_handlers=False)
+                self.bus.publish("whatsapp_updated", snapshot)
+
+            return {
+                "cleared": bool(clear_res.get("changed", False)),
+                **sync_info,
+                **self.get_whatsapp_payload(include_handlers=False),
+            }
+
+    def evaluate_whatsapp(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Consulta WinRT/SQLite RO o simula aviso WhatsApp en capa `whatsapp` (RAM)."""
+        opts = payload or {}
+        action = str(opts.get("action", "poll")).strip().lower()
+        require_device = bool(opts.get("require_device", False))
+
+        if action == "clear":
+            return self.acknowledge_whatsapp(
+                {
+                    "reason": str(opts.get("reason", "Prueba WhatsApp limpiada en RAM")),
+                    "require_device": require_device,
+                }
+            )
+
+        if action == "probe_winrt":
+            with self._lock:
+                cfg = self._whatsapp_config
+            snap = self._whatsapp_monitor.probe_winrt(cfg)
+            self.append_log(
+                "INFO" if snap.ok else "WARN",
+                "WHATSAPP",
+                (
+                    f"Sondeo WinRT: access={snap.access_status}, "
+                    f"whatsapp={snap.unread_count}, total_toast={snap.total_system_toasts}"
+                ),
+            )
+            snapshot = self.get_whatsapp_payload(include_handlers=False)
+            self.bus.publish("whatsapp_updated", snapshot)
+            return {"action": "probe_winrt", "snapshot": snap.to_dict(), **snapshot}
+
+        if action == "probe_sqlite":
+            with self._lock:
+                cfg = self._whatsapp_config
+            snap = self._whatsapp_monitor.probe_sqlite(cfg)
+            self.append_log(
+                "INFO" if snap.ok else "WARN",
+                "WHATSAPP",
+                (
+                    f"Sondeo SQLite RO: access={snap.access_status}, "
+                    f"whatsapp={snap.unread_count}, total_toast={snap.total_system_toasts}"
+                ),
+            )
+            snapshot = self.get_whatsapp_payload(include_handlers=False)
+            self.bus.publish("whatsapp_updated", snapshot)
+            return {"action": "probe_sqlite", "snapshot": snap.to_dict(), **snapshot}
+
+        if action in {"simulate", "test_visual"}:
+            with self._lock:
+                cfg = self._whatsapp_config
+                if isinstance(opts.get("config"), dict):
+                    merged = cfg.to_dict()
+                    raw_ov = opts["config"]
+                    for key in (
+                        "auto_enabled",
+                        "backend_mode",
+                        "aumid",
+                        "include_any_whatsapp",
+                        "poll_interval_s",
+                        "auto_clear_on_focus",
+                        "ttl_seconds",
+                        "brightness_mode",
+                        "led_indices",
+                        "led_color",
+                    ):
+                        if key in raw_ov:
+                            merged[key] = raw_ov[key]
+                    if "zone_colors" in raw_ov:
+                        merged["zone_colors"] = dict(raw_ov.get("zone_colors") or {})
+                    cfg = WhatsappMonitorConfig.from_dict(merged)
+                count = int(opts.get("count", 1) or 1)
+                prev_req = self._whatsapp_require_device
+                prev_preview = self._whatsapp_preview_config
+                self._whatsapp_require_device = require_device
+                self._whatsapp_preview_config = cfg
+                self._last_whatsapp_sync = {"tx_packets": 0}
+                try:
+                    sim_res = self._whatsapp_monitor.simulate_notification(cfg, count=count)
+                    sync_info = dict(self._last_whatsapp_sync)
+                finally:
+                    self._whatsapp_require_device = prev_req
+                    self._whatsapp_preview_config = prev_preview
+                return {
+                    "action": action,
+                    **sim_res,
+                    **sync_info,
+                    **self.get_whatsapp_payload(include_handlers=False),
+                }
+
+        if action == "poll":
+            with self._lock:
+                cfg = self._whatsapp_config
+            sample_res = self._whatsapp_monitor.sample_once(
+                cfg,
+                force_notify=bool(opts.get("force", False)),
+            )
+            snapshot = self.get_whatsapp_payload(include_handlers=False)
+            if not sample_res.get("changed"):
+                self.bus.publish("whatsapp_updated", snapshot)
+            return {"action": "poll", **sample_res, **snapshot}
+
+        raise ValueError(f"Accion WhatsApp desconocida: {action}")
+
 
 class CtrlBridgeServer(ThreadingHTTPServer):
     """Servidor ThreadingHTTPServer en loopback con bus SSE y poller HID."""
@@ -2224,6 +2572,7 @@ class CtrlBridgeServer(ThreadingHTTPServer):
         self._poller_thread.start()
         self.state.start_window_monitor()
         self.state.start_process_monitor()
+        self.state.start_whatsapp_monitor()
 
     def _poll_loop(self) -> None:
         self.state.refresh_status(sync_pixels=True, emit_event=False)
@@ -2433,6 +2782,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if route == "/api/whatsapp":
+            include_handlers = params.get("handlers", ["1"])[0] not in ("0", "false", "no")
+            self._send_json(
+                HTTPStatus.OK,
+                self.server.state.get_whatsapp_payload(include_handlers=include_handlers),
+            )
+            return
+
         if route == "/api/events":
             self._handle_sse()
             return
@@ -2554,6 +2911,21 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if route == "/api/alerts/evaluate":
                 result = self.server.state.evaluate_alerts(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/whatsapp/config":
+                result = self.server.state.update_whatsapp_config(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/whatsapp/ack":
+                result = self.server.state.acknowledge_whatsapp(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/whatsapp/evaluate":
+                result = self.server.state.evaluate_whatsapp(body)
                 self._send_json(HTTPStatus.OK, result)
                 return
 

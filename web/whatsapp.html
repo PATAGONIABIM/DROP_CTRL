@@ -1,0 +1,286 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CTRL-Studio — Monitor WhatsApp Desktop (Drop CTRL v2)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-kicker">DROP CTRL V2 // XAP 0xFF51 · 127.0.0.1</span>
+        <h1 class="brand-title">CTRL-Studio</h1>
+      </div>
+      <div class="topbar-meta">
+        <span id="sseStatus" class="badge-status is-muted">[SSE CONECTANDO]</span>
+        <span id="deviceStatus" class="badge-status is-muted" aria-live="polite">[SINCRONIZANDO]</span>
+      </div>
+    </header>
+
+    <nav class="nav-links" aria-label="Modulos CTRL-Studio">
+      <a class="nav-link" href="/">HUB</a>
+      <a class="nav-link" href="/lighting.html">ILUMINACION 119</a>
+      <a class="nav-link" href="/brightness.html">BRILLO 255 PWM</a>
+      <a class="nav-link" href="/profiles.html">PERFILES</a>
+      <a class="nav-link" href="/alerts.html">ALERTAS</a>
+      <a class="nav-link is-active" href="/whatsapp.html">WHATSAPP</a>
+    </nav>
+
+    <div id="errorBanner" class="banner" role="alert" aria-live="polite"></div>
+
+    <section class="stats-grid" aria-label="Telemetria del teclado">
+      <div class="stat-card">
+        <div class="stat-label">CANALES FISICOS</div>
+        <div id="statLeds" class="stat-val">--</div>
+        <div id="statLedsSub" class="stat-sub">87 teclas + 32 perimetro</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">LIMITE PWM ACTUAL</div>
+        <div id="statMaxPwm" class="stat-val">--</div>
+        <div id="statMaxPwmSub" class="stat-sub">Modo ESTANDAR | Tope HSV 191</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">FIRMWARE QMK / XAP</div>
+        <div id="statFw" class="stat-val">--</div>
+        <div id="statFwSub" class="stat-sub">Consultando HID mi_02</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">CARGA OVERLAY RAM</div>
+        <div id="statPower" class="stat-val">--</div>
+        <div id="statPowerSub" class="stat-sub">Presupuesto USB max 75%</div>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="card" aria-labelledby="whatsappCardTitle">
+        <div class="card-head">
+          <h2 id="whatsappCardTitle" class="card-title">MONITOR WHATSAPP DESKTOP (CAPA WHATSAPP · PRIORIDAD 400 · SOLO RAM)</h2>
+          <button id="btnRefresh" type="button" class="btn">SONDEAR ESTADO</button>
+        </div>
+        <div class="card-body">
+          <div class="toolbar">
+            <label class="checkbox-field">
+              <input id="waAutoEnabledCheck" type="checkbox">
+              MONITOR WHATSAPP ACTIVO
+            </label>
+            <div class="field">
+              <label for="waBackendSelect">BACKEND DETECCION</label>
+              <select id="waBackendSelect" class="select">
+                <option value="auto">AUTO (WINRT + FALLBACK SQLITE RO)</option>
+                <option value="winrt">SOLO WINRT USERNOTIFICATIONLISTENER</option>
+                <option value="sqlite_ro">SOLO SQLITE READ-ONLY (WPNDATABASE.DB)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="waPollInput">SONDEO (SEG)</label>
+              <input id="waPollInput" class="input num-short" type="number" min="0.5" max="30" step="0.5" value="1.5">
+            </div>
+            <div class="field">
+              <label for="waTtlInput">TTL (SEG, 0=FIJO)</label>
+              <input id="waTtlInput" class="input num-short" type="number" min="0" max="3600" value="0">
+            </div>
+            <div class="field">
+              <label for="waBrightnessSelect">BRILLO CAPA</label>
+              <select id="waBrightnessSelect" class="select">
+                <option value="BOOST">BOOST LINEAL (255 PWM)</option>
+                <option value="ESTANDAR">ESTANDAR (191 HSV)</option>
+                <option value="">MANTENER ACTUAL</option>
+              </select>
+            </div>
+            <label class="checkbox-field">
+              <input id="waAutoClearCheck" type="checkbox" checked>
+              LIMPIAR AL ENFOCAR WHATSAPP
+            </label>
+            <label class="checkbox-field">
+              <input id="waAnyWhatsappCheck" type="checkbox" checked>
+              INCLUIR HANDLERS *WHATSAPP*
+            </label>
+          </div>
+
+          <div class="toolbar">
+            <div class="field">
+              <label for="waAumidInput">AUMID WHATSAPP DESKTOP</label>
+              <input id="waAumidInput" class="input" type="text" placeholder="5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App">
+            </div>
+            <div class="field">
+              <label for="waLedIndicesInput">INDICES LED DIRECTOS (0..118, OPCIONAL)</label>
+              <input id="waLedIndicesInput" class="input" type="text" placeholder="ej: 0, 14, 15">
+            </div>
+            <div class="field">
+              <label for="waLedColorInput">COLOR INDICES</label>
+              <div class="swatch-wrap">
+                <input id="waLedColorInput" class="swatch" type="color" value="#25d366">
+              </div>
+            </div>
+          </div>
+
+          <div class="table-container">
+            <table>
+              <tbody>
+                <tr>
+                  <th>INDICADOR WHATSAPP</th>
+                  <td id="waStatusText" class="mono">[SIN AVISOS PENDIENTES]</td>
+                  <th>BACKEND ACTIVO</th>
+                  <td id="waBackendActive" class="mono">--</td>
+                </tr>
+                <tr>
+                  <th>PERMISO WINRT</th>
+                  <td id="waWinrtStatus" class="mono">--</td>
+                  <th>PENDIENTES / IDS (SIN CONTENIDO)</th>
+                  <td id="waCountIds" class="mono">0 pendientes</td>
+                </tr>
+                <tr>
+                  <th>DIAGNOSTICO / FALLBACK</th>
+                  <td id="waFallbackReason" class="mono-break" colspan="3">Modo privacidad activo: solo se consultan conteos, Notification.Id y AUMID. Nunca se leen remitentes ni mensajes.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="zone-grid" aria-label="Zonas de iluminacion para capa whatsapp">
+            <div class="zone-row">
+              <label><input id="wazCheckIndicators" type="checkbox" checked> INDICADORES (CAPS/SCRLK)</label>
+              <input id="wazColorIndicators" class="swatch" type="color" value="#25d366" aria-label="Color Indicadores">
+            </div>
+            <div class="zone-row">
+              <label><input id="wazCheckUnderglow" type="checkbox" checked> PERIMETRO UNDERGLOW (32)</label>
+              <input id="wazColorUnderglow" class="swatch" type="color" value="#25d366" aria-label="Color Perimetro">
+            </div>
+            <div class="zone-row">
+              <label><input id="wazCheckFrow" type="checkbox"> FILA F1..F12</label>
+              <input id="wazColorFrow" class="swatch" type="color" value="#25d366" aria-label="Color Fila F">
+            </div>
+            <div class="zone-row">
+              <label><input id="wazCheckWasd" type="checkbox"> BLOQUE WASD</label>
+              <input id="wazColorWasd" class="swatch" type="color" value="#00e676" aria-label="Color WASD">
+            </div>
+            <div class="zone-row">
+              <label><input id="wazCheckArrows" type="checkbox"> FLECHAS</label>
+              <input id="wazColorArrows" class="swatch" type="color" value="#00e676" aria-label="Color Flechas">
+            </div>
+            <div class="zone-row">
+              <label><input id="wazCheckKeys" type="checkbox"> TODAS LAS TECLAS (87)</label>
+              <input id="wazColorKeys" class="swatch" type="color" value="#25d366" aria-label="Color Teclas">
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <button id="btnSaveWaConfig" type="button" class="btn btn-primary">GUARDAR CONFIGURACION</button>
+            <button id="btnApply" type="button" class="btn">PROBAR INDICADOR EN RAM</button>
+            <button id="btnAckWa" type="button" class="btn">MARCAR VISTO / LIMPIAR</button>
+            <button id="btnStop" type="button" class="btn">DETENER / RESTAURAR</button>
+            <button id="btnProbeWinrt" type="button" class="btn">SONDEAR WINRT</button>
+            <button id="btnProbeSqlite" type="button" class="btn">SONDEAR SQLITE RO</button>
+            <span id="actionNotice" class="action-note" aria-live="polite">Solo RAM (0 EEPROM) · Capa whatsapp prioridad 400</span>
+          </div>
+
+          <div class="kbd-stage">
+            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Vista previa compuesta 119 LEDs incluyendo capa whatsapp"></div>
+          </div>
+
+          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
+            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
+            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
+            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
+            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="side-stack">
+        <section class="card" aria-labelledby="handlersCardTitle">
+          <div class="card-head">
+            <h2 id="handlersCardTitle" class="card-title">HANDLERS WHATSAPP EN WPNDATABASE.DB (READ-ONLY)</h2>
+            <span id="waHandlersBadge" class="badge-status">[0 HANDLERS]</span>
+          </div>
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>HANDLER ID</th>
+                  <th>AUMID DETECTADO</th>
+                  <th>TIPO</th>
+                  <th>ACCION</th>
+                </tr>
+              </thead>
+              <tbody id="waHandlersTableBody">
+                <tr>
+                  <td colspan="4" class="mono">Consultando NotificationHandler en modo solo lectura...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="privacyCardTitle">
+          <div class="card-head">
+            <h2 id="privacyCardTitle" class="card-title">AUDITORIA DE PRIVACIDAD Y COMPOSITOR</h2>
+          </div>
+          <div class="table-container">
+            <table>
+              <tbody>
+                <tr>
+                  <th>POLITICA DE DATOS</th>
+                  <td id="waPrivacyMode" class="mono">metadata_only (sin Payload/Visual)</td>
+                </tr>
+                <tr>
+                  <th>CAPA COMPOSITOR</th>
+                  <td id="waLayerSummary" class="mono">whatsapp (prioridad 400) · inactiva</td>
+                </tr>
+                <tr>
+                  <th>BASE WINDOWS PUSH</th>
+                  <td id="waDbPath" class="mono-break">--</td>
+                </tr>
+                <tr>
+                  <th>VENTANA EN PRIMER PLANO</th>
+                  <td id="waForegroundWindow" class="mono-break">--</td>
+                </tr>
+                <tr>
+                  <th>ULTIMO EVENTO / LIMPIEZA</th>
+                  <td id="waLastEventUtc" class="mono">--</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="logsCardTitle">
+          <div class="card-head">
+            <h2 id="logsCardTitle" class="card-title">REGISTRO EN VIVO (SSE / WINRT / SQLITE RO)</h2>
+          </div>
+          <div class="table-container log-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>NIVEL</th>
+                  <th>ORIGEN</th>
+                  <th>MENSAJE</th>
+                </tr>
+              </thead>
+              <tbody id="logBody">
+                <tr>
+                  <td colspan="4" class="muted">Esperando eventos SSE...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/core.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      window.CtrlStudio.initWhatsappPage();
+    });
+  </script>
+</body>
+</html>
+
