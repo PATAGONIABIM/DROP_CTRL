@@ -413,11 +413,16 @@ def _build_ephemeral_track_from_spec(
     default_priority: int = 10,
 ) -> AnimationTrack:
     """Construye y valida una AnimationTrack efimera a partir de una regla y sus pixeles base."""
+    if not isinstance(raw_spec, dict):
+        raise ValueError("Especificacion de animacion debe ser un objeto JSON.")
     effect = str(raw_spec.get("effect", "")).strip().lower()
     if not effect:
         raise ValueError("Especificacion de animacion sin 'effect'.")
 
-    params: dict[str, Any] = dict(raw_spec.get("params") or {})
+    raw_params = raw_spec.get("params")
+    if raw_params is not None and not isinstance(raw_params, dict):
+        raise ValueError("El campo 'params' de animation debe ser un objeto JSON.")
+    params: dict[str, Any] = dict(raw_params or {})
     for key in _RULE_PARAM_FLAT_KEYS:
         if key in raw_spec and key not in params:
             params[key] = raw_spec[key]
@@ -456,9 +461,28 @@ def _build_ephemeral_track_from_spec(
 
     has_explicit_target = any(k in raw_spec for k in ("target_mode", "leds", "region"))
     if has_explicit_target:
-        target_mode = str(raw_spec.get("target_mode", "region"))
-        leds = list(raw_spec.get("leds") or [])
-        region = str(raw_spec.get("region", ""))
+        raw_target_mode = raw_spec.get("target_mode", "region")
+        if raw_target_mode is None or not isinstance(raw_target_mode, str):
+            raise ValueError(f"target_mode invalido en animation: {raw_target_mode!r}")
+        target_mode = raw_target_mode
+        raw_leds = raw_spec.get("leds")
+        if raw_leds is None:
+            leds = []
+        elif isinstance(raw_leds, (list, tuple)):
+            leds = []
+            for idx_val in raw_leds:
+                if isinstance(idx_val, bool) or not isinstance(idx_val, int):
+                    raise ValueError(f"Indice LED invalido en animation.leds: {idx_val!r}")
+                leds.append(int(idx_val))
+        else:
+            raise ValueError("El campo 'leds' de animation debe ser una lista de indices LED.")
+        raw_region = raw_spec.get("region", "")
+        if raw_region is None:
+            region = ""
+        elif isinstance(raw_region, str):
+            region = raw_region
+        else:
+            raise ValueError(f"region invalido en animation: {raw_region!r}")
     elif lit_indices:
         target_mode = "multi_key"
         leds = lit_indices
@@ -468,8 +492,15 @@ def _build_ephemeral_track_from_spec(
         leds = []
         region = "all_keys"
 
-    blend_mode = str(raw_spec.get("blend_mode") or "alpha").strip().lower()
-    priority = int(raw_spec.get("priority", default_priority))
+    raw_blend = raw_spec.get("blend_mode")
+    if raw_blend is not None and not isinstance(raw_blend, str):
+        raise ValueError(f"blend_mode invalido en animation: {raw_blend!r}")
+    blend_mode = (raw_blend or "alpha").strip().lower()
+
+    raw_priority = raw_spec.get("priority", default_priority)
+    if isinstance(raw_priority, bool) or not isinstance(raw_priority, int):
+        raise ValueError(f"priority invalido en animation: {raw_priority!r}")
+    priority = int(raw_priority)
     return AnimationTrack(
         id=track_id,
         name=name or track_id,
@@ -637,6 +668,7 @@ class BridgeState:
         self._anim_stop_event = threading.Event()
         self._anim_thread: threading.Thread | None = None
         self._anim_needs_flush: bool = any(t.enabled for t in anim_tracks)
+        self._anim_dirty_gen: int = 0
         self._ephem_signatures: dict[str, tuple[Any, ...]] = {}
         self._anim_bad_spec_logged: set[str] = set()
         self._anim_fps: float = 0.0
@@ -745,6 +777,11 @@ class BridgeState:
             monitor._on_event = _chained
         return monitor
 
+    def _mark_anim_dirty_locked(self) -> None:
+        """Marca flush pendiente bajo `_anim_lock` incrementando generacion monotona."""
+        self._anim_needs_flush = True
+        self._anim_dirty_gen += 1
+
     def _on_raw_input_event(self, event: RawKeyEvent) -> None:
         """Recibe teclas/volumen de WM_INPUT; solo toma `_anim_lock` (nunca `self._lock`)."""
         if event.is_volume_key and event.pressed:
@@ -756,7 +793,7 @@ class BridgeState:
                     pressed=event.pressed,
                     now_mono=event.timestamp_mono or None,
                 )
-            self._anim_needs_flush = True
+            self._mark_anim_dirty_locked()
         self._anim_wakeup.set()
 
     def _animations_status_summary_locked(self) -> dict[str, Any]:
@@ -861,6 +898,39 @@ class BridgeState:
             for lname in disabled_layers:
                 self.compositor.set_layer_enabled(lname, True)
 
+    def _compose_single_hw_layer_locked(
+        self,
+        layer: int,
+        entries: Sequence[tuple[int, str, list[RgbaPixel]]],
+    ) -> tuple[list[RgbaPixel], Any, bool]:
+        """Compone una capa hardware `L1..L7` estatica + pistas `hardware_layer` con presupuesto USB."""
+        sorted_entries = sorted(entries, key=lambda item: item[0])
+        merged = list(
+            self._static_overlay_cache.get(
+                layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            )
+        )
+        for _, blend_mode, anim_px in sorted_entries:
+            for idx, src in enumerate(anim_px):
+                if src.a == 0:
+                    continue
+                merged[idx] = blend_animation_pixel(merged[idx], src, blend_mode)
+
+        scaled, report = apply_brightness_and_budget(
+            merged,
+            brightness_mode=self.compositor.brightness_mode,
+            max_power_budget_pct=self.compositor.max_power_budget_pct,
+            master_gain=self.compositor.master_gain,
+        )
+        has_anim_entries = bool(sorted_entries)
+        if has_anim_entries:
+            self._hw_anim_active_layers.add(layer)
+        else:
+            self._hw_anim_active_layers.discard(layer)
+        static_en = bool(self._static_layer_enables.get(layer, False))
+        want_enable = bool(static_en or (has_anim_entries and any(px.a > 0 for px in scaled)))
+        return scaled, report, want_enable
+
     def _compose_hw_layers_with_animations_locked(
         self,
         grouped: dict[tuple[str, str], list[tuple[int, str, list[RgbaPixel]]]],
@@ -878,52 +948,73 @@ class BridgeState:
 
         results: list[tuple[int, list[RgbaPixel], bool]] = []
         for lyr in sorted(target_layers):
-            entries = sorted(grouped.get(("hardware_layer", str(lyr)), []), key=lambda item: item[0])
-            static_px = list(
-                self._static_overlay_cache.get(
-                    lyr, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
-                )
-            )
-            merged = list(static_px)
-            for _, blend_mode, anim_px in entries:
-                for idx, src in enumerate(anim_px):
-                    if src.a == 0:
-                        continue
-                    merged[idx] = blend_animation_pixel(merged[idx], src, blend_mode)
-
-            scaled, _ = apply_brightness_and_budget(
-                merged,
-                brightness_mode=self.compositor.brightness_mode,
-                max_power_budget_pct=self.compositor.max_power_budget_pct,
-                master_gain=self.compositor.master_gain,
-            )
-            has_anim_entries = bool(entries)
-            if has_anim_entries:
-                self._hw_anim_active_layers.add(lyr)
-            else:
-                self._hw_anim_active_layers.discard(lyr)
-            static_en = bool(self._static_layer_enables.get(lyr, False))
-            want_enable = bool(static_en or (has_anim_entries and any(px.a > 0 for px in scaled)))
+            entries = grouped.get(("hardware_layer", str(lyr)), [])
+            scaled, _, want_enable = self._compose_single_hw_layer_locked(lyr, entries)
             results.append((lyr, scaled, want_enable))
         return results
+
+    def _sync_layer_frame_to_hid_locked(
+        self,
+        client: CtrlV2XapClient,
+        layer: int,
+        target_px: list[RgbaPixel],
+        want_enable: bool,
+    ) -> int:
+        """Sincroniza una capa L0..L7 hacia RAM HID consultando HW si falta en cache."""
+        tx_total = 0
+        was_synced = layer in self._overlay_synced_layers
+        if not was_synced:
+            self._overlay_cache[layer] = client.get_all_rgb_overlay_leds(layer)
+            self._overlay_layer_enables[layer] = bool(client.get_rgb_overlay_layer_enable(layer))
+            self._overlay_synced_layers.add(layer)
+        prev_px = self._overlay_cache[layer]
+        prev_en = bool(self._overlay_layer_enables.get(layer, False))
+
+        if want_enable:
+            self._capture_snapshot_if_missing(client, layer)
+            if not was_synced or target_px != prev_px or not prev_en:
+                tx_total += client.set_overlay_frame(
+                    layer, target_px, previous=prev_px, auto_enable=True
+                )
+            self._overlay_cache[layer] = target_px
+            self._overlay_layer_enables[layer] = True
+            return tx_total
+
+        has_non_transparent = any(px.a > 0 for px in target_px)
+        need_frame_write = (target_px != prev_px) and (
+            has_non_transparent or any(px.a > 0 for px in prev_px)
+        )
+        if need_frame_write:
+            tx_total += client.set_overlay_frame(
+                layer, target_px, previous=prev_px, auto_enable=False
+            )
+        if prev_en:
+            client.set_rgb_overlay_layer_enable(layer, False)
+        self._overlay_cache[layer] = target_px
+        self._overlay_layer_enables[layer] = False
+        return tx_total
 
     def _flush_animation_frames_to_hid_locked(
         self,
         composed_l0: list[RgbaPixel],
         hw_frames: list[tuple[int, list[RgbaPixel], bool]],
     ) -> int:
-        """Envia deltas L0 y L1..L7 a RAM del teclado solo cuando cambia el frame."""
+        """Envia deltas L0 y L1..L7 a RAM del teclado solo cuando cambia el frame o falta sync."""
         if self._last_connected is False:
             return 0
 
-        l0_dirty = composed_l0 != self._overlay_cache.get(0)
-        if not l0_dirty and any(px.a > 0 for px in composed_l0) and not self._overlay_layer_enables.get(0, False):
-            l0_dirty = True
+        l0_want_en = any(px.a > 0 for px in composed_l0)
+        l0_dirty = (
+            0 not in self._overlay_synced_layers
+            or composed_l0 != self._overlay_cache.get(0)
+            or l0_want_en != bool(self._overlay_layer_enables.get(0, False))
+        )
 
         hw_dirty = [
             (lyr, target_px, want_en)
             for lyr, target_px, want_en in hw_frames
-            if target_px != self._overlay_cache.get(lyr)
+            if lyr not in self._overlay_synced_layers
+            or target_px != self._overlay_cache.get(lyr)
             or want_en != bool(self._overlay_layer_enables.get(lyr, False))
         ]
         if not l0_dirty and not hw_dirty:
@@ -936,48 +1027,13 @@ class BridgeState:
                 return 0
 
             if l0_dirty:
-                if 0 not in self._overlay_synced_layers:
-                    self._overlay_cache[0] = client.get_all_rgb_overlay_leds(0)
-                    self._overlay_synced_layers.add(0)
-                prev_l0 = self._overlay_cache[0]
-                has_lit_l0 = any(px.a > 0 for px in composed_l0)
-                if has_lit_l0:
-                    self._capture_snapshot_if_missing(client, 0)
-                    tx_total += client.set_overlay_frame(
-                        0, composed_l0, previous=prev_l0, auto_enable=True
-                    )
-                    self._overlay_cache[0] = composed_l0
-                    self._overlay_layer_enables[0] = True
-                else:
-                    if any(px.a > 0 for px in prev_l0) or self._overlay_layer_enables.get(0, False):
-                        tx_total += client.set_overlay_frame(
-                            0, composed_l0, previous=prev_l0, auto_enable=False
-                        )
-                        client.set_rgb_overlay_layer_enable(0, False)
-                    self._overlay_cache[0] = composed_l0
-                    self._overlay_layer_enables[0] = False
-
+                tx_total += self._sync_layer_frame_to_hid_locked(
+                    client, 0, composed_l0, l0_want_en
+                )
             for lyr, target_px, want_en in hw_dirty:
-                if lyr not in self._overlay_synced_layers:
-                    self._overlay_cache[lyr] = client.get_all_rgb_overlay_leds(lyr)
-                    self._overlay_synced_layers.add(lyr)
-                prev_lyr = self._overlay_cache[lyr]
-                if want_en:
-                    self._capture_snapshot_if_missing(client, lyr)
-                    tx_total += client.set_overlay_frame(
-                        lyr, target_px, previous=prev_lyr, auto_enable=True
-                    )
-                    self._overlay_cache[lyr] = target_px
-                    self._overlay_layer_enables[lyr] = True
-                else:
-                    if any(px.a > 0 for px in prev_lyr) or self._overlay_layer_enables.get(lyr, False):
-                        tx_total += client.set_overlay_frame(
-                            lyr, target_px, previous=prev_lyr, auto_enable=False
-                        )
-                        if self._overlay_layer_enables.get(lyr, False):
-                            client.set_rgb_overlay_layer_enable(lyr, False)
-                    self._overlay_cache[lyr] = target_px
-                    self._overlay_layer_enables[lyr] = False
+                tx_total += self._sync_layer_frame_to_hid_locked(
+                    client, lyr, target_px, want_en
+                )
         except (XapDeviceNotFoundError, XapDisconnectedError, XapHidError, OSError) as exc:
             self._drop_client()
             self._last_connected = False
@@ -992,6 +1048,7 @@ class BridgeState:
         emit_sse: bool = True,
     ) -> tuple[bool, dict[str, Any] | None]:
         """Ejecuta un paso de evaluacion, composicion, envio HID y evento SSE."""
+        eval_gen = 0
         with self._lock:
             if self._active_alert is not None and self._active_alert.is_expired():
                 self._clear_active_alert_locked(
@@ -999,6 +1056,8 @@ class BridgeState:
                     require_device=False,
                 )
 
+            with self._anim_lock:
+                eval_gen = self._anim_dirty_gen
             grouped, still_animating, active_count, target_fps, active_ids, suppressed = (
                 self._evaluate_engine_snapshot(now_mono)
             )
@@ -1013,7 +1072,7 @@ class BridgeState:
             self._anim_last_tx_packets = int(tx_total)
             self._anim_frame_seq += 1
             frame_seq = self._anim_frame_seq
-            self._anim_needs_flush = still_animating
+            self._anim_needs_flush = still_animating or (self._anim_dirty_gen != eval_gen)
             audio_dict = self._last_audio_snap.to_dict()
             audio_sig = (
                 round(float(audio_dict.get("level", 0.0)), 3),
@@ -1074,6 +1133,7 @@ class BridgeState:
         ema_fps = 0.0
 
         while not self._anim_stop_event.is_set():
+            self._anim_wakeup.clear()
             now_mono = time.monotonic()
             with self._anim_lock:
                 target_fps = max(5, min(60, int(self._anim_engine.target_fps)))
@@ -1088,6 +1148,7 @@ class BridgeState:
                     now_mono = last_audio_poll_mono
                     with self._anim_lock:
                         has_work = self._anim_engine.has_continuous_work(now_mono)
+                        self._mark_anim_dirty_locked()
                         needs_flush = True
 
             if has_work or needs_flush:
@@ -1122,7 +1183,6 @@ class BridgeState:
                         wait_s = 0.5
 
             self._anim_wakeup.wait(timeout=wait_s)
-            self._anim_wakeup.clear()
 
     def _sync_one_ephemeral_track(
         self,
@@ -1146,7 +1206,7 @@ class BridgeState:
                 self._ephem_signatures.pop(signature_key, None)
             if removed:
                 with self._anim_lock:
-                    self._anim_needs_flush = True
+                    self._mark_anim_dirty_locked()
                 self._anim_wakeup.set()
             return removed
 
@@ -1178,7 +1238,7 @@ class BridgeState:
         with self._anim_lock:
             self._anim_engine.upsert_ephemeral_track(track, reset_start=True)
             self._ephem_signatures[signature_key] = sig
-            self._anim_needs_flush = True
+            self._mark_anim_dirty_locked()
         self._anim_wakeup.set()
         return True
 
@@ -1242,11 +1302,7 @@ class BridgeState:
             touch_on = bool(self._anim_engine.touch_reactive_enabled)
             target_fps = int(self._anim_engine.target_fps)
             persistent = self._anim_engine.list_tracks(include_ephemeral=False)
-            ephemeral = [
-                t for t in self._anim_engine.list_tracks(include_ephemeral=True)
-                if self._anim_engine.get_track(t.id, ephemeral=True) is not None
-                and self._anim_engine.get_track(t.id, ephemeral=False) is not t
-            ]
+            ephemeral = self._anim_engine.list_tracks(include_ephemeral=True)[len(persistent):]
             active_count = sum(1 for t in persistent if t.enabled) + sum(1 for t in ephemeral if t.enabled)
             has_work = self._anim_engine.has_continuous_work(now_mono)
             running = self._anim_thread is not None and self._anim_thread.is_alive()
@@ -1303,7 +1359,7 @@ class BridgeState:
                 if self._anim_engine.get_track(track.id, ephemeral=False) is not None:
                     raise ValueError(f"Ya existe una pista con id '{track.id}'.")
                 self._anim_engine.upsert_track(track, ephemeral=False, reset_start=True)
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._persist_animations_locked()
         if track.effect == "volume_meter" and track.enabled:
             self._sample_audio_into_engine()
@@ -1323,7 +1379,7 @@ class BridgeState:
                     raise ValueError(f"Pista no encontrada: {target_id}")
                 track = self._coerce_animation_track_payload(payload, existing=existing)
                 self._anim_engine.upsert_track(track, ephemeral=False, reset_start=True)
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._persist_animations_locked()
         if track.effect == "volume_meter" and track.enabled:
             self._sample_audio_into_engine()
@@ -1339,7 +1395,7 @@ class BridgeState:
                     raise ValueError(f"Pista no encontrada: {target_id}")
                 enabled = bool(payload["enabled"]) if "enabled" in payload else not existing.enabled
                 self._anim_engine.set_track_enabled(target_id, enabled)
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
                 is_vol = existing.effect == "volume_meter" and enabled
             self._persist_animations_locked()
         if is_vol:
@@ -1353,7 +1409,7 @@ class BridgeState:
             with self._anim_lock:
                 if not self._anim_engine.remove_track(target_id, ephemeral=False):
                     raise ValueError(f"Pista no encontrada: {target_id}")
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._persist_animations_locked()
 
     def _anim_act_set_touch(self, payload: dict[str, Any]) -> None:
@@ -1363,7 +1419,7 @@ class BridgeState:
         with self._lock:
             with self._anim_lock:
                 self._anim_engine.set_touch_reactive_enabled(enabled)
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._persist_animations_locked()
         self._sync_raw_input_lifecycle()
         self.refresh_status(sync_pixels=False, emit_event=True)
@@ -1396,7 +1452,7 @@ class BridgeState:
         self._audio_monitor.set_simulated_state(level, muted)
         self._sample_audio_into_engine()
         with self._anim_lock:
-            self._anim_needs_flush = True
+            self._mark_anim_dirty_locked()
 
     def _anim_act_load_preset(self, payload: dict[str, Any]) -> None:
         preset_id = str(payload.get("preset_id") or payload.get("id") or "").strip()
@@ -1411,7 +1467,7 @@ class BridgeState:
                     self._anim_engine.replace_persistent_tracks([track])
                 else:
                     self._anim_engine.upsert_track(track, ephemeral=False, reset_start=True)
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._persist_animations_locked()
         if track.effect == "volume_meter":
             self._sample_audio_into_engine()
@@ -1423,7 +1479,7 @@ class BridgeState:
                     track.enabled = False
                 self._anim_engine.clear_ephemeral_tracks()
                 self._ephem_signatures.clear()
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._persist_animations_locked()
 
     def handle_animation_action(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1450,6 +1506,10 @@ class BridgeState:
         if flush_sync:
             self._step_animation_tick(time.monotonic(), emit_sse=False)
         self._anim_wakeup.set()
+        with self._lock:
+            anim_summary = self._animations_status_summary_locked()
+            self._status_cache["touch_reactive_enabled"] = anim_summary["touch_reactive_enabled"]
+            self._status_cache["animations"] = anim_summary
         snapshot = self.get_animations_payload()
         self.bus.publish("animations_updated", snapshot)
         if action in {"stop_all", "set_touch_reactive", "load_preset"}:
@@ -1695,8 +1755,8 @@ class BridgeState:
                 "estimated_power_pct": est_power,
                 "power_report": self._compose_l0_with_animations_locked()[1].to_dict(),
             },
-            "touch_reactive_enabled": bool(self._anim_engine.touch_reactive_enabled),
-            "animations": self._animations_status_summary_locked(),
+            "touch_reactive_enabled": (anim_summary := self._animations_status_summary_locked())["touch_reactive_enabled"],
+            "animations": anim_summary,
             "profiles": self._profiles_summary(),
             "usb": self._usb_summary(),
             "system": self.get_system_payload(refresh=False),
@@ -1732,13 +1792,17 @@ class BridgeState:
             grouped=grouped, suppressed_layers=suppressed
         )
         has_lit_l0 = any(px.a > 0 for px in composed)
-        if has_lit_l0:
-            hw_l0 = client.get_all_rgb_overlay_leds(0)
-            tx_total += client.set_overlay_frame(0, composed, previous=hw_l0, auto_enable=True)
-            self._overlay_cache[0] = composed
-            self._overlay_layer_enables[0] = True
-            self._overlay_synced_layers.add(0)
-            restored_l0 = True
+        l0_had_state = (
+            any(scope != "hardware_layer" for scope, _ in grouped.keys())
+            or 0 in self._session_ram_layers
+            or bool(self._overlay_layer_enables.get(0, False))
+            or any(px.a > 0 for px in self._overlay_cache.get(0, ()))
+        )
+        if has_lit_l0 or l0_had_state:
+            tx_total += self._sync_layer_frame_to_hid_locked(
+                client, 0, composed, has_lit_l0
+            )
+            restored_l0 = has_lit_l0
 
         hw_anim_map = {
             lyr: (pxs, want_en)
@@ -1750,22 +1814,21 @@ class BridgeState:
                 continue
             if lyr in hw_anim_map:
                 target_px, want_en = hw_anim_map[lyr]
-                if not want_en:
-                    continue
+                tx_total += self._sync_layer_frame_to_hid_locked(
+                    client, lyr, target_px, want_en
+                )
             else:
                 if not self._overlay_layer_enables.get(lyr):
                     continue
                 target_px = self._static_overlay_cache.get(lyr) or self._overlay_cache.get(lyr)
                 if not target_px or not any(px.a > 0 for px in target_px):
                     continue
-            hw_lyr = client.get_all_rgb_overlay_leds(lyr)
-            tx_total += client.set_overlay_frame(lyr, target_px, previous=hw_lyr, auto_enable=True)
-            self._overlay_cache[lyr] = target_px
-            self._overlay_layer_enables[lyr] = True
-            self._overlay_synced_layers.add(lyr)
+                tx_total += self._sync_layer_frame_to_hid_locked(
+                    client, lyr, target_px, True
+                )
 
         with self._anim_lock:
-            self._anim_needs_flush = True
+            self._mark_anim_dirty_locked()
         self._anim_wakeup.set()
         return tx_total, restored_l0
 
@@ -1873,8 +1936,8 @@ class BridgeState:
                         "estimated_power_pct": est_power,
                         "power_report": self._compose_l0_with_animations_locked()[1].to_dict(),
                     },
-                    "touch_reactive_enabled": bool(self._anim_engine.touch_reactive_enabled),
-                    "animations": self._animations_status_summary_locked(),
+                    "touch_reactive_enabled": (anim_summary := self._animations_status_summary_locked())["touch_reactive_enabled"],
+                    "animations": anim_summary,
                     "profiles": self._profiles_summary(),
                     "usb": self._usb_summary(),
                     "system": self.get_system_payload(refresh=False),
@@ -1981,6 +2044,9 @@ class BridgeState:
             snap["modules"] = self.get_modules_status()
             snap["usb"] = self._usb_summary()
             snap["system"] = self.get_system_payload(refresh=False)
+            anim_summary = self._animations_status_summary_locked()
+            snap["touch_reactive_enabled"] = anim_summary["touch_reactive_enabled"]
+            snap["animations"] = anim_summary
             return snap
 
     def _capture_snapshot_if_missing(self, client: CtrlV2XapClient, layer: int) -> None:
@@ -2075,11 +2141,16 @@ class BridgeState:
                 self._overlay_cache[layer] = current
                 self._overlay_synced_layers.add(layer)
 
-            base = (
-                [RgbaPixel.transparent() for _ in range(LED_COUNT)]
-                if clear_others
-                else list(current)
-            )
+            if clear_others:
+                base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            elif layer == 0:
+                base = list(self.compositor.get_layer_pixels("base"))
+            elif layer in self._static_overlay_cache:
+                base = list(self._static_overlay_cache[layer])
+            elif layer in self._hw_anim_active_layers:
+                base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+            else:
+                base = list(current)
 
             if "pixels" in payload:
                 raw_pixels = payload["pixels"]
@@ -2125,15 +2196,25 @@ class BridgeState:
                 self.compositor.set_layer_pixels("base", target, enabled=True)
                 scaled, report = self._compose_l0_with_animations_locked()
             else:
-                scaled, report = apply_brightness_and_budget(
+                scaled_static, static_report = apply_brightness_and_budget(
                     target,
                     brightness_mode=self.compositor.brightness_mode,
                     max_power_budget_pct=self.compositor.max_power_budget_pct,
                     master_gain=self.compositor.master_gain,
                 )
-                self._static_overlay_cache[layer] = scaled
+                self._static_overlay_cache[layer] = scaled_static
                 if auto_enable:
                     self._static_layer_enables[layer] = True
+                grouped = self._evaluate_engine_snapshot()[0]
+                hw_entries = grouped.get(("hardware_layer", str(layer)), [])
+                if hw_entries:
+                    scaled, report, want_anim_en = self._compose_single_hw_layer_locked(
+                        layer, hw_entries
+                    )
+                    auto_enable = bool(auto_enable or want_anim_en)
+                else:
+                    self._hw_anim_active_layers.discard(layer)
+                    scaled, report = scaled_static, static_report
 
             tx_packets = client.set_overlay_frame(
                 layer,
@@ -2151,7 +2232,7 @@ class BridgeState:
                 self._overlay_layer_enables[layer] = True
             if layer > 0 and layer in self._hw_anim_active_layers:
                 with self._anim_lock:
-                    self._anim_needs_flush = True
+                    self._mark_anim_dirty_locked()
                 self._anim_wakeup.set()
 
             est_power = round(report.final_power_pct, 1)
@@ -2304,13 +2385,22 @@ class BridgeState:
                 base_layer_px = self._static_overlay_cache.get(
                     target_layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
                 )
-                out_pixels, report = apply_brightness_and_budget(
+                scaled_static, report = apply_brightness_and_budget(
                     base_layer_px,
                     brightness_mode=self.compositor.brightness_mode,
                     max_power_budget_pct=self.compositor.max_power_budget_pct,
                     master_gain=self.compositor.master_gain,
                 )
-                self._static_overlay_cache[target_layer] = out_pixels
+                self._static_overlay_cache[target_layer] = scaled_static
+                grouped = self._evaluate_engine_snapshot()[0]
+                hw_entries = grouped.get(("hardware_layer", str(target_layer)), [])
+                if hw_entries:
+                    out_pixels, report, _ = self._compose_single_hw_layer_locked(
+                        target_layer, hw_entries
+                    )
+                else:
+                    self._hw_anim_active_layers.discard(target_layer)
+                    out_pixels = scaled_static
 
             tx_packets = 0
             if apply_now and self._last_connected:
@@ -2332,7 +2422,7 @@ class BridgeState:
                         if layer_active or auto_enable:
                             self._overlay_layer_enables[target_layer] = True
             with self._anim_lock:
-                self._anim_needs_flush = True
+                self._mark_anim_dirty_locked()
             self._anim_wakeup.set()
 
             status = self.refresh_status(sync_pixels=False, emit_event=True)

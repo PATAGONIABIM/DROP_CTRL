@@ -37,6 +37,7 @@ from src.animations import (  # noqa: E402
 from src.compositor import (  # noqa: E402
     FrameCompositor,
     blend_additive,
+    compute_frame_power_ratio,
     normalize_rule_animation_spec,
 )
 from src.monitors.process_monitor import (  # noqa: E402
@@ -1997,7 +1998,7 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
                     "target_mode": "multi_key",
                     "leds": [0],
                     "effect": "fade_in_out",
-                    "params": {"period_ms": 300, "color": [0, 255, 255, 255], "min_alpha": 0.2},
+                    "params": {"period_ms": 300, "color": [0, 255, 255, 255], "min_alpha": 51},
                     "enabled": True,
                 },
             },
@@ -2131,6 +2132,30 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
         _, full_status = _http_get_json(self.port, "/api/status")
         self.assertFalse(full_status["touch_reactive_enabled"])
 
+        # Con touch_reactive deshabilitado, ni simulate_touch ni inject_event iluminan teclas
+        key_suppressed = KEY_LED_INDEX["J"]
+        self.assertEqual(self.transport.overlay_pixels[0][key_suppressed], RgbaPixel.transparent())
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "simulate_touch", "led_index": key_suppressed, "pressed": True},
+        )
+        self.assertEqual(st, 200)
+        self.raw_monitor.inject_event(key_suppressed, pressed=True)
+        time.sleep(0.08)
+        self.assertEqual(self.transport.overlay_pixels[0][key_suppressed], RgbaPixel.transparent())
+
+        # Al rehabilitar touch_reactive vuelve a responder ante eventos crudos
+        st, touch_on = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "set_touch_reactive", "enabled": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(touch_on["touch_reactive_enabled"])
+        self.raw_monitor.inject_event(key_suppressed, pressed=True)
+        self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][key_suppressed].a > 0))
+
         # stop_all detiene animaciones en RAM con 0 escrituras EEPROM
         st, stopped = _http_post_json(self.port, "/api/animations", {"action": "stop_all"})
         self.assertEqual(st, 200)
@@ -2138,6 +2163,8 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
         self.assertTrue(
             _wait_until(lambda: all(px == RgbaPixel.transparent() for px in self.transport.overlay_pixels[0]))
         )
+        _, status_after_stop = _http_get_json(self.port, "/api/status")
+        self.assertEqual(status_after_stop["animations"]["active_track_count"], 0)
         self.assertEqual(self.transport.eeprom_saves, 0)
 
     def test_audio_monitor_sampling_in_anim_loop_real_time(self) -> None:
@@ -2277,19 +2304,26 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
         self.assertEqual(self.transport.overlay_pixels[0][esc_idx], RgbaPixel(0, 0, 120, 255))
         self.assertEqual(self.transport.overlay_pixels[0][other_idx], RgbaPixel(0, 120, 0, 255))
 
-        # Especificacion de animacion invalida en /api/notify devuelve HTTP 400
-        st, bad_notify = _http_post_json(
-            self.port,
-            "/api/notify",
-            {
-                "title": "Bad anim",
-                "led_indices": [esc_idx],
-                "color": [255, 0, 0, 255],
-                "animation": {"effect": "on_off", "on_ms": 0},
-            },
-        )
-        self.assertEqual(st, 400)
-        self.assertIn("error", bad_notify)
+        # Especificaciones de animacion invalidas en /api/notify devuelven HTTP 400 (sin HTTP 500)
+        bad_specs: list[dict[str, Any]] = [
+            {"effect": "on_off", "on_ms": 0},
+            {"effect": "on_off", "leds": 123},
+            {"effect": "on_off", "leds": ["not_an_int"]},
+            {"effect": "on_off", "priority": None},
+        ]
+        for bad_anim in bad_specs:
+            st, bad_notify = _http_post_json(
+                self.port,
+                "/api/notify",
+                {
+                    "title": "Bad anim",
+                    "led_indices": [esc_idx],
+                    "color": [255, 0, 0, 255],
+                    "animation": bad_anim,
+                },
+            )
+            self.assertEqual(st, 400, f"Se esperaba HTTP 400 para {bad_anim!r}")
+            self.assertIn("error", bad_notify)
 
         # Alerta con animacion on_off parpadeante en ESC
         st, notify_res = _http_post_json(
@@ -2367,7 +2401,7 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
             priority=500,
             process_match="code.exe",
             zone_colors={"wasd": [0, 255, 180, 255]},
-            animation={"effect": "fade_in_out", "period_ms": 220, "min_alpha": 0.2},
+            animation={"effect": "fade_in_out", "period_ms": 220, "min_alpha": 51},
         )
         st, _ = _http_post_json(self.port, "/api/profiles/config", {"auto_enabled": True})
         self.assertEqual(st, 200)
@@ -2444,7 +2478,7 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
                     "region": "all",
                     "leds": [],
                     "effect": "fade_in_out",
-                    "params": {"period_ms": 200, "color": [255, 255, 255, 255], "min_alpha": 0.4},
+                    "params": {"period_ms": 200, "color": [255, 255, 255, 255], "min_alpha": 102},
                     "enabled": True,
                 },
             },
@@ -2457,6 +2491,32 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
         px = self.transport.overlay_pixels[2][0]
         self.assertGreater(px.r, 0)
         self.assertLessEqual(px.r, 140)
+        self.assertLessEqual(compute_frame_power_ratio(self.transport.overlay_pixels[2]), 0.16)
+
+        # Escritura estatica y cambio de brillo sobre L2 no deben borrar la animacion ni provocar flicker
+        st, _ = _http_post_json(
+            self.port,
+            "/api/overlay/apply",
+            {
+                "layer": 2,
+                "led": 5,
+                "color": [0, 200, 0, 255],
+                "auto_enable": False,
+                "brightness_mode": "ESTANDAR",
+                "budget_pct": 15,
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertGreater(self.transport.overlay_pixels[2][0].a, 0)
+        self.assertGreater(self.transport.overlay_pixels[2][5].g, self.transport.overlay_pixels[2][5].r)
+        st, _ = _http_post_json(
+            self.port,
+            "/api/brightness",
+            {"brightness_mode": "ESTANDAR", "max_power_budget_pct": 15, "master_gain": 0.9, "apply_now": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertGreater(self.transport.overlay_pixels[2][0].a, 0)
+        self.assertGreater(self.transport.overlay_pixels[2][5].g, self.transport.overlay_pixels[2][5].r)
 
         # Al borrar pista de hardware_layer se limpia la capa L2
         st, _ = _http_post_json(
@@ -2487,7 +2547,7 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
                     "target_mode": "multi_key",
                     "leds": [0],
                     "effect": "fade_in_out",
-                    "params": {"period_ms": 200, "color": [0, 255, 255, 255], "min_alpha": 0.3},
+                    "params": {"period_ms": 200, "color": [0, 255, 255, 255], "min_alpha": 76},
                     "enabled": True,
                 },
             },
@@ -2507,6 +2567,94 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
         st, _ = _http_post_json(self.port, "/api/reconnect", {})
         self.assertEqual(st, 200)
         self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][0].a > 0))
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_on_off_usb_reconnect_during_off_phase_resumes_lighting(self) -> None:
+        # Pistas on_off sincronizadas en L0 (base) y L2 (hardware_layer) con ventana OFF amplia
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {
+                "action": "add_track",
+                "track": {
+                    "id": "blink_l0",
+                    "name": "Blink L0",
+                    "scope": "compositor_layer",
+                    "scope_id": "base",
+                    "target_mode": "multi_key",
+                    "leds": [0],
+                    "effect": "on_off",
+                    "params": {
+                        "on_ms": 110,
+                        "off_ms": 260,
+                        "color_on": [255, 40, 0, 255],
+                        "color_off": [0, 0, 0, 0],
+                    },
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {
+                "action": "add_track",
+                "track": {
+                    "id": "blink_l2",
+                    "name": "Blink L2",
+                    "scope": "hardware_layer",
+                    "scope_id": "2",
+                    "target_mode": "multi_key",
+                    "leds": [1],
+                    "effect": "on_off",
+                    "params": {
+                        "on_ms": 110,
+                        "off_ms": 260,
+                        "color_on": [0, 200, 255, 255],
+                        "color_off": [0, 0, 0, 0],
+                    },
+                    "enabled": True,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+
+        # Confirmar fase ON en hardware antes de desconectar
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[0][0].r >= 180
+                and self.transport.overlay_pixels[2][1].b >= 180,
+                timeout_s=1.0,
+            )
+        )
+
+        # Desconectar y perder RAM cuando cache aun conserva pixeles ON
+        self.transport.unplug_and_lose_ram()
+        self.state.refresh_status()
+
+        def _both_in_off_phase() -> bool:
+            with self.state._anim_lock:
+                frame = self.state._anim_engine.evaluate_targets(time.monotonic())
+            return (
+                ("compositor_layer", "base") not in frame
+                and ("hardware_layer", "2") not in frame
+            )
+
+        # Esperar inicio de fase OFF y reconectar mientras ambas pistas estan en OFF
+        self.assertTrue(_wait_until(_both_in_off_phase, timeout_s=1.0, step_s=0.008))
+        self.transport.replug_usb()
+        st, _ = _http_post_json(self.port, "/api/reconnect", {})
+        self.assertEqual(st, 200)
+
+        # Al entrar en la siguiente fase ON, ambas capas deben volver a iluminarse en RAM
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[0][0].r >= 180
+                and self.transport.overlay_pixels[2][1].b >= 180,
+                timeout_s=1.0,
+            )
+        )
         self.assertEqual(self.transport.eeprom_saves, 0)
 
 
