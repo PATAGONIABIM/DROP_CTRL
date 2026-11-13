@@ -1,0 +1,4 @@
+TinyUF2 Bootloader drop-1.0.0 - st/cmsis_device_f3 (v2.3.6) st/stm32f3xx_hal_driver (v1.5.6-9-g75cf4fc) tinyusb (0.14.0-364-gc0d79457f)
+Model: Drop Inc. CTRL v2
+Board-ID: CTRL_V2
+Date: May 22 2023

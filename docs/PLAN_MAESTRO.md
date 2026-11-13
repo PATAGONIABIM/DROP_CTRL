@@ -86,10 +86,13 @@
    - WinRT `UserNotificationListener` respondió `AccessStatus=Allowed` sin permisos Admin, y `wpndatabase.db` registra el handler ID `178` (`5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App`).
 5. **[Herramientas del Entorno Verificadas en Etapa 0]**:
    - `scripts/test_env_config.py`: Valida `.gitignore` (`.env`), `.env.example`, rutas UF2 y rangos seguros de potencia sin exponer tokens.
-   - `scripts/probe_xap_readonly.py`: Probado en vivo sin dependencias externas usando Win32 Overlapped HID (`ctypes`); detectó `Drop Inc. CTRL v2`, `XAP 0.3.0`, `QMK 0.20.8`, `119 LEDs`, `max_brightness=191`, `KeyboardCaps=0x1f` (confirmando ausencia de `RGBOverlay` hasta actualizar a `1.1.0`).
-   - `scripts/backup_keyboard_config.py`: Backup read-only completo ejecutado y guardado en `profiles/backup_ctrlv2_qmk_0_20_8_20261113_112539.json` (`8` capas × `87` teclas: `L0` 87 mapeadas, `L1` 23 mapeadas, `L2..L7` vacías + estado RGB global y por capa + `ConfigBlob`).
-   - `scripts/flash_stock_1_1_0.py --check-only`: Confirmó presencia e integridad `SHA-256` (`ec2a7318...`) de `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` (`109,568 B`).
+   - `scripts/probe_xap_readonly.py`: Probado en vivo sin dependencias externas usando Win32 Overlapped HID (`ctypes`); captura inicial sobre fábrica detectó `XAP 0.3.0`, `QMK 0.20.8` y `KeyboardCaps=0x1f`; tras el flasheo a `1.1.0` verificó `QMK 0.25.17`, `KeyboardCaps=0x39fff`, `RGBOverlay` soportado y habilitado, `LEDs=119`, `max_brightness=191` y `ConfigBlob` con `RGB_OVERLAY_TOGGLE` + `SOCD_TOGGLE`.
+   - `scripts/backup_keyboard_config.py`: Backup read-only completo ejecutado y guardado en `profiles/backup_ctrlv2_qmk_0_20_8_20261113_112539.json` (`8` capas × `87` teclas: `L0` 87 mapeadas, `L1` 23 mapeadas, `L2..L7` vacías + estado RGB global y por capa + `ConfigBlob`), complementado con el volcado físico TinyUF2 de fábrica en `backup/CURRENT.UF2` (`262,144 B`).
+   - `scripts/flash_stock_1_1_0.py`: Validó integridad `SHA-256` (`ec2a7318...`) de `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` (`109,568 B`), detectó `TinyUF2 drop-1.0.0` montado en `H:\` (`CTRL_V2`), copió el `.uf2` y dejó parcheada la tolerancia a `TimeoutError`/`OSError` durante la re-enumeración HID post-reinicio.
    - `python -m graphify update .`: Operativo sobre Python (`graphify-out/` sincronizado antes de push).
+6. **[Hallazgo Bootloader `TinyUF2` (`0.20.8` vs `1.1.0`) y Seguridad de Teclas]**:
+   - `drop_ctrl_v2` en `0.20.8` tenía `L2..L7` vacías en el backup (`QK_BOOT 0x7C00` no mapeado en capas activas), mientras que `1.1.0` mapea `MO(2)` en `L1[2,8]` (`LCtrl`) y `QK_BOOT 0x7C00` en `L2[3,13]` (`Backspace`), exigiendo pulsar primero `Fn`, luego `LCtrl` y luego `Backspace`, o usar **Bootmagic Lite** (`Esc [0,0]` al conectar USB, `0x08009D24 -> 0x0800AE18`) / botón físico.
+   - **Precaución**: `L1[5,3]` (`Fn + Space`) corresponde a `0x7C03` (`QK_CLEAR_EEPROM`), nunca al bootloader.
 
 ---
 
@@ -115,7 +118,7 @@
 
 ## 4. Plan de Trabajo en Etapas
 
-- **Etapa 0 (EN PROGRESO)**: Inicialización Git, estructura desacoplada, `.env.example`, `scripts/test_env_config.py`, `scripts/probe_xap_readonly.py`, `scripts/flash_stock_1_1_0.py` y upgrade a firmware `1.1.0`.
+- **Etapa 0 (COMPLETADO)**: Inicialización Git, estructura desacoplada, `.env.example`, `scripts/test_env_config.py`, `scripts/probe_xap_readonly.py`, `scripts/flash_stock_1_1_0.py`, backups JSON/UF2 y upgrade verificado a firmware `1.1.0`.
 - **Etapa 1**: Driver HID/XAP en Python estándar (`src/xap_hid.py`) + smoke test en RAM.
 - **Etapa 2**: Puente HTTP/SSE local (`src/bridge_server.py`) + `web/style.css` + `web/core.js` + Hub `web/index.html`.
 - **Etapa 3**: Editor visual `119` LEDs + modo Boost `255` PWM + Power Budget Guard (`web/lighting.html`, `web/brightness.html`, `src/compositor.py`).
@@ -132,7 +135,7 @@
 | Etapa | Módulo / Componente | Archivo Estructura | Archivos Compartidos | Estado | Notas / Resultados |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Diagnóstico y Plan** | Ingeniería Inversa + Plan | `docs/PLAN_MAESTRO.md` | - | **COMPLETADO** | Auditoría completa `app.asar`, firmware `0.20.8`/`1.1.0`/`via`/`vial`, `IS31FL3733`, WinRT WhatsApp. |
-| **Etapa 0** | Bootstrap + Backup + Repo Privado | `src/config.py`, `scripts/*.py`, `profiles/backup_ctrlv2_*.json` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **EN PROGRESO** | Repo privado `PATAGONIABIM/DROP_CTRL` en GitHub sincronizado + backup completo (`8x87` teclas + RGB + `ConfigBlob`) + sondas XAP validadas. Resta únicamente flasheo físico a `1.1.0` (`Fn+LCtrl+Backspace`). |
+| **Etapa 0** | Bootstrap + Backup + Repo Privado + Firmware `1.1.0` | `src/config.py`, `scripts/*.py`, `profiles/backup_ctrlv2_*.json`, `backup/CURRENT.UF2` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **COMPLETADO** | Repo privado `PATAGONIABIM/DROP_CTRL` sincronizado, backups `0.20.8` (JSON XAP + UF2 físico) guardados, `1.1.0` flasheado vía `TinyUF2` (`H:\CTRL_V2`) y verificado en vivo (`QMK 0.25.17`, `KeyboardCaps=0x39fff`, `RGBOverlay` activo). |
 | **Etapa 1** | Transporte HID/XAP | `src/xap_hid.py` | - | **PENDIENTE** | Driver `mi_02` en RAM y EEPROM. |
 | **Etapa 2** | Puente Local + Hub | `src/bridge_server.py`, `web/index.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Loopback HTTP/SSE + Editorial Barlow. |
 | **Etapa 3** | Editor 119-LEDs + Boost | `web/lighting.html`, `web/brightness.html`, `src/compositor.py` | `web/style.css`, `web/core.js` | **PENDIENTE** | Mapa interactivo + `255 PWM` + Power Guard. |
@@ -151,4 +154,4 @@
 - [x] Validar lectura HID/XAP en vivo sin escrituras con `scripts/probe_xap_readonly.py`.
 - [x] Respaldar configuración actual de teclas, capas RGB y `ConfigBlob` (`scripts/backup_keyboard_config.py`).
 - [x] Crear repositorio privado `PATAGONIABIM/DROP_CTRL` en GitHub y sincronizar `main`.
-- [ ] Flashear `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` vía `TinyUF2` (`CTRL_V2`) y confirmar `RGBOverlay` activo.
+- [x] Flashear `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` vía `TinyUF2` (`CTRL_V2`) y confirmar `RGBOverlay` activo.

@@ -472,7 +472,7 @@
       "node_kind": "heading",
       "norm_label": "3. sistema de diseno editorial monocromatico (reglas para `web/style.css`)",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L96"
+      "source_location": "L99"
     },
     {
       "id": "docs_plan_maestro_4_plan_de_trabajo_en_etapas",
@@ -484,7 +484,7 @@
       "node_kind": "heading",
       "norm_label": "4. plan de trabajo en etapas",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L116"
+      "source_location": "L119"
     },
     {
       "id": "docs_plan_maestro_5_bit\u00e1cora_de_progreso",
@@ -496,7 +496,7 @@
       "node_kind": "heading",
       "norm_label": "5. bitacora de progreso",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L130"
+      "source_location": "L133"
     },
     {
       "id": "docs_plan_maestro_caracter\u00edsticas_y_especificaciones_de_la_aplicaci\u00f3n",
@@ -520,7 +520,7 @@
       "node_kind": "heading",
       "norm_label": "control de tareas detallado:",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L147"
+      "source_location": "L150"
     },
     {
       "id": "docs_plan_maestro_descripci\u00f3n_del_proyecto_y_arquitectura",
@@ -1158,7 +1158,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L109",
+      "source_location": "L110",
       "weight": 1.0
     },
     {
@@ -1657,7 +1657,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L147",
+      "source_location": "L150",
       "weight": 1.0
     },
     {
@@ -1679,7 +1679,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L116",
+      "source_location": "L119",
       "weight": 1.0
     },
     {
@@ -1690,7 +1690,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L130",
+      "source_location": "L133",
       "weight": 1.0
     },
     {
@@ -1734,7 +1734,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L96",
+      "source_location": "L99",
       "weight": 1.0
     },
     {
@@ -2476,5 +2476,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "6638d06756a91934ebd874571e3ea7de9712fc3c"
+  "built_at_commit": "698e2813bc45c17e23a2223ff8e74db6f451ec47"
 }

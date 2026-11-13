@@ -106,7 +106,11 @@ def main() -> int:
     print("[ESPERANDO] Aguardando reinicio y re-enumeracion XAP del teclado...")
     for _ in range(30):
         time.sleep(0.5)
-        tele = collect_telemetry()
+        try:
+            tele = collect_telemetry()
+        except (TimeoutError, OSError):
+            # Windows puede tardar unos ciclos mientras la interfaz HID mi_02 termina de enumerarse.
+            continue
         if tele.get("connected"):
             kb = tele["keyboard"]
             print(

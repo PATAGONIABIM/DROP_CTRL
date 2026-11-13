@@ -1,8 +1,8 @@
 {
   "scripts/flash_stock_1_1_0.py": {
-    "mtime": 1794579796.9914825,
-    "seen": 1794579991.1978278,
-    "ast_hash": "1edc8d750844b9a89c88b8901e71fe80",
+    "mtime": 1794580693.8695748,
+    "seen": 1794580715.7327557,
+    "ast_hash": "90bdd4a854af0397a4508838d14f47c6",
     "semantic_hash": ""
   },
   "scripts/probe_xap_readonly.py": {
@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794579972.1824474,
-    "seen": 1794579991.1978278,
-    "ast_hash": "50dcb0a7e56661e6196a947b223a83c4",
+    "mtime": 1794580759.9184544,
+    "seen": 1794580770.4493463,
+    "ast_hash": "72ba9e814e20ee76e3214a48e7e48aad",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
@@ -48,9 +48,15 @@
     "semantic_hash": ""
   },
   "scripts/backup_keyboard_config.py": {
-    "mtime": 1794579926.854019,
-    "seen": 1794579991.1978278,
-    "ast_hash": "93bd61ddc8bdec66a86196232a849e32",
+    "mtime": 1794580767.5353823,
+    "seen": 1794580770.4493463,
+    "ast_hash": "ffdb9a048494a28881da52c35cbe8d36",
+    "semantic_hash": ""
+  },
+  "backup/INFO_UF2.TXT": {
+    "mtime": 1684794064.0,
+    "seen": 1794580715.7327557,
+    "ast_hash": "211f148cb21bee30c86503cf4cdd9934",
     "semantic_hash": ""
   }
 }
