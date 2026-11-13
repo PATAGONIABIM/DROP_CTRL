@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+from typing import Any
 import unittest
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -1015,11 +1016,16 @@ class TestWindowsAudioMonitor(unittest.TestCase):
         self.assertAlmostEqual(s_ok.level, 0.65, places=3)
 
         # close() es idempotente y evita llamadas posteriores al backend
+        last_ts_before_close = s_ok.last_change_mono
         mon.close()
         mon.close()
         self.assertEqual(fake.close_calls, 1)
+        self.assertEqual(mon.bump_wakeup(), last_ts_before_close)
+        mon.set_simulated_state(0.11, True)
         s_closed = mon.sample()
         self.assertFalse(s_closed.available)
+        self.assertFalse(s_closed.simulated)
+        self.assertEqual(s_closed.last_change_mono, last_ts_before_close)
         self.assertEqual(fake.calls, calls_before_sim + 2)
 
     def test_validation_clamping_wakeup_and_com_release_recovery(self) -> None:
@@ -1286,14 +1292,245 @@ class TestWindowsAudioMonitor(unittest.TestCase):
         backend2.close()
         self.assertEqual(state["couninit_calls"], 1)
 
+    @unittest.skipUnless(sys.platform == "win32", "Requiere ctypes WINFUNCTYPE de Windows")
+    def test_wasapi_backend_cross_thread_mta_affinity_and_signed_hresults(self) -> None:
+        import ctypes
+        from ctypes import wintypes
+        import threading
+
+        release_proto = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+        get_ep_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long,
+            ctypes.c_void_p,
+            ctypes.c_uint,
+            ctypes.c_uint,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        activate_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long,
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_void_p),
+        )
+        get_lvl_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(ctypes.c_float)
+        )
+        get_mute_proto = ctypes.WINFUNCTYPE(
+            ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(wintypes.BOOL)
+        )
+
+        def _make_harness(coinit_hr: int, lvl_val: float = 0.55):
+            st: dict[str, Any] = {
+                "coinit_hr": coinit_hr,
+                "tids": set(),
+                "thread_names": set(),
+                "events": [],
+                "couninit_calls": 0,
+                "cocreate_calls": 0,
+                "enum_acquired": 0,
+                "enum_released": 0,
+                "dev_acquired": 0,
+                "dev_released": 0,
+                "vol_acquired": 0,
+                "vol_released": 0,
+                "lvl_val": lvl_val,
+            }
+
+            def _rec(tag: str) -> None:
+                st["tids"].add(threading.get_ident())
+                st["thread_names"].add(threading.current_thread().name)
+                st["events"].append(tag)
+
+            def _enum_rel(_this):
+                _rec("enum_rel")
+                st["enum_released"] += 1
+                return 0
+
+            def _dev_rel(_this):
+                _rec("dev_rel")
+                st["dev_released"] += 1
+                return 0
+
+            def _vol_rel(_this):
+                _rec("vol_rel")
+                st["vol_released"] += 1
+                return 0
+
+            def _get_ep(_this, _flow, _role, pp_dev):
+                _rec("get_ep")
+                st["dev_acquired"] += 1
+                ctypes.cast(pp_dev, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(dev_obj)
+                return 0
+
+            def _activate(_this, _iid, _clsctx, _params, pp_vol):
+                _rec("activate")
+                st["vol_acquired"] += 1
+                ctypes.cast(pp_vol, ctypes.POINTER(ctypes.c_void_p))[0] = ctypes.addressof(vol_obj)
+                return 0
+
+            def _get_lvl(_this, pf_lvl):
+                _rec("get_lvl")
+                ctypes.cast(pf_lvl, ctypes.POINTER(ctypes.c_float))[0] = st["lvl_val"]
+                return 0
+
+            def _get_mute(_this, pb_mute):
+                _rec("get_mute")
+                ctypes.cast(pb_mute, ctypes.POINTER(wintypes.BOOL))[0] = 0
+                return 0
+
+            cbs = [
+                release_proto(_enum_rel),
+                release_proto(_dev_rel),
+                release_proto(_vol_rel),
+                get_ep_proto(_get_ep),
+                activate_proto(_activate),
+                get_lvl_proto(_get_lvl),
+                get_mute_proto(_get_mute),
+            ]
+            enum_vt = (ctypes.c_void_p * 8)()
+            enum_vt[2] = ctypes.cast(cbs[0], ctypes.c_void_p).value
+            enum_vt[4] = ctypes.cast(cbs[3], ctypes.c_void_p).value
+            enum_obj = ctypes.c_void_p(ctypes.addressof(enum_vt))
+
+            dev_vt = (ctypes.c_void_p * 8)()
+            dev_vt[2] = ctypes.cast(cbs[1], ctypes.c_void_p).value
+            dev_vt[3] = ctypes.cast(cbs[4], ctypes.c_void_p).value
+            dev_obj = ctypes.c_void_p(ctypes.addressof(dev_vt))
+
+            vol_vt = (ctypes.c_void_p * 16)()
+            vol_vt[2] = ctypes.cast(cbs[2], ctypes.c_void_p).value
+            vol_vt[9] = ctypes.cast(cbs[5], ctypes.c_void_p).value
+            vol_vt[15] = ctypes.cast(cbs[6], ctypes.c_void_p).value
+            vol_obj = ctypes.c_void_p(ctypes.addressof(vol_vt))
+
+            class _Ole32:
+                def CoInitializeEx(self, _reserved, _coinit):
+                    _rec("coinit")
+                    return st["coinit_hr"]
+
+                def CoUninitialize(self):
+                    _rec("couninit")
+                    st["couninit_calls"] += 1
+
+                def CoCreateInstance(self, _clsid, _outer, _ctx, _iid, ppv):
+                    _rec("cocreate")
+                    st["cocreate_calls"] += 1
+                    st["enum_acquired"] += 1
+                    ppv_obj = ppv._obj if hasattr(ppv, "_obj") else ppv
+                    ppv_obj.value = ctypes.addressof(enum_obj)
+                    return 0
+
+            st["_keepalive"] = (cbs, enum_vt, enum_obj, dev_vt, dev_obj, vol_vt, vol_obj)
+            return _Ole32(), st
+
+        # A) S_OK (0): llamadas desde Thread A y Thread B, close() desde Thread C
+        ole_ok, st_ok = _make_harness(coinit_hr=0)
+        backend = WasapiVolumeBackend(ole32=ole_ok)
+        caller_tids: set[int] = {threading.get_ident()}
+        results: list[tuple[float, bool]] = []
+        errors: list[BaseException] = []
+
+        def _call_read() -> None:
+            try:
+                caller_tids.add(threading.get_ident())
+                results.append(backend.read_volume())
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        def _call_close() -> None:
+            try:
+                caller_tids.add(threading.get_ident())
+                backend.close()
+            except BaseException as exc:  # pragma: no cover
+                errors.append(exc)
+
+        ta = threading.Thread(target=_call_read, name="caller-A")
+        tb = threading.Thread(target=_call_read, name="caller-B")
+        ta.start()
+        tb.start()
+        ta.join(timeout=5.0)
+        tb.join(timeout=5.0)
+        tc = threading.Thread(target=_call_close, name="closer-C")
+        tc.start()
+        tc.join(timeout=5.0)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(len(results), 2)
+        self.assertEqual(len(st_ok["tids"]), 1)
+        self.assertTrue(st_ok["tids"].isdisjoint(caller_tids))
+        self.assertEqual(st_ok["thread_names"], {"ctrl-wasapi-com"})
+        self.assertEqual(st_ok["enum_acquired"], st_ok["enum_released"])
+        self.assertEqual(st_ok["dev_acquired"], st_ok["dev_released"])
+        self.assertEqual(st_ok["vol_acquired"], st_ok["vol_released"])
+        self.assertEqual(st_ok["couninit_calls"], 1)
+        self.assertEqual(st_ok["events"][-4:], ["vol_rel", "dev_rel", "enum_rel", "couninit"])
+        with self.assertRaises(OSError):
+            backend.read_volume()
+
+        # B) Signed RPC_E_CHANGED_MODE (-2147417850) opera en hilo MTA sin llamar CoUninitialize
+        ole_chg, st_chg = _make_harness(coinit_hr=-2147417850)
+        backend_chg = WasapiVolumeBackend(ole32=ole_chg)
+        t_read = threading.Thread(target=backend_chg.read_volume)
+        t_read.start()
+        t_read.join(timeout=5.0)
+        backend_chg.close()
+        self.assertEqual(len(st_chg["tids"]), 1)
+        self.assertEqual(st_chg["couninit_calls"], 0)
+        self.assertEqual(st_chg["enum_acquired"], st_chg["enum_released"])
+        self.assertEqual(st_chg["dev_acquired"], st_chg["dev_released"])
+        self.assertEqual(st_chg["vol_acquired"], st_chg["vol_released"])
+
+        # C) Fallo en CoInitializeEx (-2147467259 E_FAIL) falla limpio sin CoUninitialize ni crash
+        ole_fail, st_fail = _make_harness(coinit_hr=-2147467259)
+        backend_fail = WasapiVolumeBackend(ole32=ole_fail)
+        with self.assertRaises(OSError):
+            backend_fail.read_volume()
+        backend_fail.close()
+        self.assertEqual(st_fail["cocreate_calls"], 0)
+        self.assertEqual(st_fail["couninit_calls"], 0)
+
+        # D) Float NaN devuelto por COM limpia los 3 punteros COM en el worker
+        ole_nan, st_nan = _make_harness(coinit_hr=0, lvl_val=float("nan"))
+        backend_nan = WasapiVolumeBackend(ole32=ole_nan)
+        with self.assertRaises(ValueError):
+            backend_nan.read_volume()
+        self.assertEqual(st_nan["enum_acquired"], 1)
+        self.assertEqual(st_nan["enum_released"], 1)
+        self.assertEqual(st_nan["dev_released"], 1)
+        self.assertEqual(st_nan["vol_released"], 1)
+        backend_nan.close()
+        self.assertEqual(st_nan["couninit_calls"], 1)
+
     @unittest.skipUnless(sys.platform == "win32", "Requiere Windows WASAPI")
     def test_live_wasapi_readonly_smoke(self) -> None:
+        import threading
+
         mon = WindowsAudioMonitor()
+        bg_snaps: list[AudioVolumeSnapshot] = []
+        bg_errors: list[BaseException] = []
+
+        def _bg_sample() -> None:
+            try:
+                bg_snaps.append(mon.sample())
+            except BaseException as exc:  # pragma: no cover
+                bg_errors.append(exc)
+
         try:
             snap = mon.sample()
             self.assertTrue(snap.available)
             self.assertGreaterEqual(snap.level, 0.0)
             self.assertLessEqual(snap.level, 1.0)
+
+            bg = threading.Thread(target=_bg_sample)
+            bg.start()
+            bg.join(timeout=5.0)
+            self.assertEqual(bg_errors, [])
+            self.assertEqual(len(bg_snaps), 1)
+            self.assertTrue(bg_snaps[0].available)
+            self.assertGreaterEqual(bg_snaps[0].level, 0.0)
+            self.assertLessEqual(bg_snaps[0].level, 1.0)
         finally:
             mon.close()
 

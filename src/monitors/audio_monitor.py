@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import deque
 import ctypes
 from ctypes import wintypes
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import math
 import sys
 import threading
@@ -35,6 +36,8 @@ _SLOT_GET_MUTE = 15
 
 _VOLUME_DELTA_EPSILON = 1e-5
 _INITIAL_CHANGE_MONO = -1e9
+_WORKER_JOIN_TIMEOUT_S = 2.0
+_REQUEST_POLL_TIMEOUT_S = 0.5
 
 
 class _GUID(ctypes.Structure):
@@ -204,47 +207,28 @@ class AudioVolumeSnapshot:
         }
 
 
-class WasapiVolumeBackend:
-    """Lector Core Audio COM (`IMMDeviceEnumerator` + `IAudioEndpointVolume`) en ctypes puro."""
+@dataclass
+class _ReadRequest:
+    done: threading.Event = field(default_factory=threading.Event)
+    result: tuple[float, bool] | None = None
+    error: BaseException | None = None
 
-    def __init__(self, ole32: Any | None = None) -> None:
-        self._ole32 = ole32
-        self._lock = threading.Lock()
-        self._enumerator: ctypes.c_void_p | None = None
-        self._device: ctypes.c_void_p | None = None
-        self._endpoint_volume: ctypes.c_void_p | None = None
-        self._com_seen_tids: set[int] = set()
-        self._com_owned_tids: set[int] = set()
 
-    def _get_ole32_locked(self) -> Any:
-        if self._ole32 is None:
-            self._ole32 = _setup_ole32()
-        if self._ole32 is None:
-            raise OSError("WASAPI Core Audio solo esta disponible en Windows")
-        return self._ole32
+class _ComEndpointState:
+    """Punteros COM retenidos exclusivamente dentro del hilo MTA dedicado."""
 
-    def _ensure_com_locked(self, ole32: Any) -> None:
-        tid = threading.get_ident()
-        if tid in self._com_seen_tids:
-            return
-        hr = int(ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
-        hr_u = hr & 0xFFFFFFFF
-        if hr_u in (_S_OK, _S_FALSE):
-            self._com_seen_tids.add(tid)
-            self._com_owned_tids.add(tid)
-            return
-        if hr_u == _RPC_E_CHANGED_MODE:
-            self._com_seen_tids.add(tid)
-            return
-        raise OSError(f"CoInitializeEx fallo: HRESULT=0x{hr_u:08X}")
+    def __init__(self) -> None:
+        self.enumerator: ctypes.c_void_p | None = None
+        self.device: ctypes.c_void_p | None = None
+        self.endpoint_volume: ctypes.c_void_p | None = None
 
-    def _release_interfaces_locked(self) -> None:
-        vol_ptr = self._endpoint_volume
-        dev_ptr = self._device
-        enum_ptr = self._enumerator
-        self._endpoint_volume = None
-        self._device = None
-        self._enumerator = None
+    def release_all(self) -> None:
+        vol_ptr = self.endpoint_volume
+        dev_ptr = self.device
+        enum_ptr = self.enumerator
+        self.endpoint_volume = None
+        self.device = None
+        self.enumerator = None
         try:
             _com_release(vol_ptr)
         finally:
@@ -253,9 +237,9 @@ class WasapiVolumeBackend:
             finally:
                 _com_release(enum_ptr)
 
-    def _acquire_locked(self, ole32: Any) -> None:
+    def acquire(self, ole32: Any) -> None:
         try:
-            if self._enumerator is None:
+            if self.enumerator is None:
                 enum_ptr = ctypes.c_void_p()
                 hr = ole32.CoCreateInstance(
                     ctypes.byref(_CLSID_MMDEVICE_ENUMERATOR),
@@ -267,30 +251,30 @@ class WasapiVolumeBackend:
                 _check_hr(hr, "CoCreateInstance(MMDeviceEnumerator)")
                 if not enum_ptr.value:
                     raise OSError("CoCreateInstance devolvio IMMDeviceEnumerator nulo")
-                self._enumerator = enum_ptr
+                self.enumerator = enum_ptr
 
-            if self._device is None:
+            if self.device is None:
                 dev_ptr = ctypes.c_void_p()
                 get_ep_fn = _get_vtable_fn(
-                    self._enumerator,
+                    self.enumerator,
                     _SLOT_GET_DEFAULT_AUDIO_ENDPOINT,
                     _GET_DEFAULT_ENDPOINT_FN,
                 )
-                hr = get_ep_fn(self._enumerator, _E_RENDER, _E_CONSOLE, ctypes.byref(dev_ptr))
+                hr = get_ep_fn(self.enumerator, _E_RENDER, _E_CONSOLE, ctypes.byref(dev_ptr))
                 _check_hr(hr, "IMMDeviceEnumerator.GetDefaultAudioEndpoint")
                 if not dev_ptr.value:
                     raise OSError("GetDefaultAudioEndpoint devolvio IMMDevice nulo")
-                self._device = dev_ptr
+                self.device = dev_ptr
 
-            if self._endpoint_volume is None:
+            if self.endpoint_volume is None:
                 vol_ptr = ctypes.c_void_p()
                 activate_fn = _get_vtable_fn(
-                    self._device,
+                    self.device,
                     _SLOT_ACTIVATE,
                     _ACTIVATE_FN,
                 )
                 hr = activate_fn(
-                    self._device,
+                    self.device,
                     ctypes.byref(_IID_IAUDIO_ENDPOINT_VOLUME),
                     _CLSCTX_ALL,
                     None,
@@ -299,57 +283,173 @@ class WasapiVolumeBackend:
                 _check_hr(hr, "IMMDevice.Activate(IAudioEndpointVolume)")
                 if not vol_ptr.value:
                     raise OSError("Activate devolvio IAudioEndpointVolume nulo")
-                self._endpoint_volume = vol_ptr
+                self.endpoint_volume = vol_ptr
         except Exception:
-            self._release_interfaces_locked()
+            self.release_all()
             raise
 
-    def read_volume(self) -> tuple[float, bool]:
-        """Lee `(level, muted)` del endpoint de reproduccion predeterminado."""
-        with self._lock:
-            ole32 = self._get_ole32_locked()
-            self._ensure_com_locked(ole32)
+
+def _worker_read_volume(ole32: Any, state: _ComEndpointState) -> tuple[float, bool]:
+    try:
+        state.acquire(ole32)
+        assert state.endpoint_volume is not None
+
+        level_val = ctypes.c_float(0.0)
+        get_lvl_fn = _get_vtable_fn(
+            state.endpoint_volume,
+            _SLOT_GET_MASTER_VOLUME_LEVEL_SCALAR,
+            _GET_MASTER_VOLUME_SCALAR_FN,
+        )
+        hr_lvl = get_lvl_fn(state.endpoint_volume, ctypes.byref(level_val))
+        _check_hr(hr_lvl, "IAudioEndpointVolume.GetMasterVolumeLevelScalar")
+
+        mute_val = wintypes.BOOL(0)
+        get_mute_fn = _get_vtable_fn(
+            state.endpoint_volume,
+            _SLOT_GET_MUTE,
+            _GET_MUTE_FN,
+        )
+        hr_mute = get_mute_fn(state.endpoint_volume, ctypes.byref(mute_val))
+        _check_hr(hr_mute, "IAudioEndpointVolume.GetMute")
+
+        level = _clamp_unit_level(float(level_val.value), "wasapi_level")
+        return level, bool(mute_val.value)
+    except Exception:
+        state.release_all()
+        raise
+
+
+class WasapiVolumeBackend:
+    """Lector Core Audio COM (`IMMDeviceEnumerator` + `IAudioEndpointVolume`) en hilo MTA dedicado."""
+
+    def __init__(self, ole32: Any | None = None) -> None:
+        self._ole32 = ole32
+        self._lock = threading.Lock()
+        self._cond = threading.Condition(self._lock)
+        self._closed = False
+        self._worker: threading.Thread | None = None
+        self._requests: deque[_ReadRequest] = deque()
+
+    def _get_ole32(self) -> Any:
+        ole32 = self._ole32
+        if ole32 is None:
+            ole32 = _setup_ole32()
+            self._ole32 = ole32
+        if ole32 is None:
+            raise OSError("WASAPI Core Audio solo esta disponible en Windows")
+        return ole32
+
+    def _fail_pending_requests_locked(self, message: str) -> None:
+        while self._requests:
+            pending = self._requests.popleft()
+            pending.error = OSError(message)
+            pending.done.set()
+
+    def _worker_loop(self) -> None:
+        ole32: Any | None = None
+        owns_coinit = False
+        com_ready = False
+        com_init_error_msg = "COM no inicializado"
+        state = _ComEndpointState()
+
+        try:
             try:
-                self._acquire_locked(ole32)
-                assert self._endpoint_volume is not None
+                ole32 = self._get_ole32()
+                hr = int(ole32.CoInitializeEx(None, _COINIT_MULTITHREADED))
+                hr_u = hr & 0xFFFFFFFF
+                signed_hr = ctypes.c_int32(hr).value
+                if hr_u in (_S_OK, _S_FALSE):
+                    owns_coinit = True
+                    com_ready = True
+                elif hr_u == _RPC_E_CHANGED_MODE:
+                    owns_coinit = False
+                    com_ready = True
+                elif signed_hr < 0:
+                    com_init_error_msg = f"CoInitializeEx fallo: HRESULT=0x{hr_u:08X}"
+                else:
+                    owns_coinit = True
+                    com_ready = True
+            except Exception as exc:
+                com_init_error_msg = str(exc).strip() or type(exc).__name__
 
-                level_val = ctypes.c_float(0.0)
-                get_lvl_fn = _get_vtable_fn(
-                    self._endpoint_volume,
-                    _SLOT_GET_MASTER_VOLUME_LEVEL_SCALAR,
-                    _GET_MASTER_VOLUME_SCALAR_FN,
-                )
-                hr_lvl = get_lvl_fn(self._endpoint_volume, ctypes.byref(level_val))
-                _check_hr(hr_lvl, "IAudioEndpointVolume.GetMasterVolumeLevelScalar")
+            while True:
+                with self._cond:
+                    while not self._requests and not self._closed:
+                        self._cond.wait()
+                    if self._closed:
+                        self._fail_pending_requests_locked("Backend WASAPI cerrado")
+                        break
+                    req = self._requests.popleft()
 
-                mute_val = wintypes.BOOL(0)
-                get_mute_fn = _get_vtable_fn(
-                    self._endpoint_volume,
-                    _SLOT_GET_MUTE,
-                    _GET_MUTE_FN,
-                )
-                hr_mute = get_mute_fn(self._endpoint_volume, ctypes.byref(mute_val))
-                _check_hr(hr_mute, "IAudioEndpointVolume.GetMute")
-            except Exception:
-                self._release_interfaces_locked()
-                raise
+                if not com_ready:
+                    req.error = OSError(com_init_error_msg)
+                    req.done.set()
+                    continue
 
-            level = _clamp_unit_level(float(level_val.value), "wasapi_level")
-            return level, bool(mute_val.value)
-
-    def close(self) -> None:
-        """Libera punteros COM retenidos y desinicializa COM si el hilo actual lo posee."""
-        with self._lock:
-            self._release_interfaces_locked()
-            tid = threading.get_ident()
-            self._com_seen_tids.discard(tid)
-            if tid in self._com_owned_tids:
-                self._com_owned_tids.discard(tid)
-                if self._ole32 is not None:
+                try:
+                    assert ole32 is not None
+                    req.result = _worker_read_volume(ole32, state)
+                except Exception as exc:
+                    req.error = exc
+                finally:
+                    req.done.set()
+        finally:
+            try:
+                state.release_all()
+            finally:
+                if owns_coinit and ole32 is not None:
                     try:
-                        self._ole32.CoUninitialize()
+                        ole32.CoUninitialize()
                     except Exception:
                         pass
+                with self._cond:
+                    self._fail_pending_requests_locked("Hilo COM WASAPI detenido")
+
+    def read_volume(self) -> tuple[float, bool]:
+        """Lee `(level, muted)` del endpoint predeterminado via el hilo MTA dedicado."""
+        req = _ReadRequest()
+        with self._cond:
+            if self._closed:
+                raise OSError("Backend WASAPI cerrado")
+            worker = self._worker
+            if worker is None or not worker.is_alive():
+                worker = threading.Thread(
+                    target=self._worker_loop,
+                    name="ctrl-wasapi-com",
+                    daemon=True,
+                )
+                self._worker = worker
+                worker.start()
+            self._requests.append(req)
+            self._cond.notify_all()
+
+        while not req.done.wait(timeout=_REQUEST_POLL_TIMEOUT_S):
+            with self._cond:
+                if self._closed and not req.done.is_set():
+                    raise OSError("Backend WASAPI cerrado")
+                if not worker.is_alive() and not req.done.is_set():
+                    raise OSError("Hilo COM WASAPI detenido")
+
+        if req.error is not None:
+            raise req.error
+        assert req.result is not None
+        return req.result
+
+    def close(self) -> None:
+        """Detiene el hilo MTA dedicado, libera punteros COM y desinicializa COM."""
+        with self._cond:
+            if self._closed and self._worker is None:
+                return
+            self._closed = True
+            self._fail_pending_requests_locked("Backend WASAPI cerrado")
+            worker = self._worker
+            self._cond.notify_all()
+
+        if worker is not None and worker is not threading.current_thread():
+            worker.join(timeout=_WORKER_JOIN_TIMEOUT_S)
+        with self._cond:
+            if self._worker is worker and (worker is None or not worker.is_alive()):
+                self._worker = None
 
 
 class WindowsAudioMonitor:
@@ -370,6 +470,8 @@ class WindowsAudioMonitor:
         """Actualiza la marca de actividad OSD aunque el volumen OS no haya cambiado."""
         ts = time.monotonic() if now_mono is None else _require_finite_float(now_mono, "now_mono")
         with self._lock:
+            if self._closed:
+                return self._last_change_mono
             self._last_change_mono = ts
             return ts
 
@@ -378,6 +480,8 @@ class WindowsAudioMonitor:
         norm_level = None if level is None else _clamp_unit_level(level, "level")
         norm_muted = None if muted is None else bool(muted)
         with self._lock:
+            if self._closed:
+                return
             self._sim_level = norm_level
             self._sim_muted = norm_muted
             if norm_level is not None or norm_muted is not None:
