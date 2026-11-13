@@ -93,6 +93,10 @@
 6. **[Hallazgo Bootloader `TinyUF2` (`0.20.8` vs `1.1.0`) y Seguridad de Teclas]**:
    - `drop_ctrl_v2` en `0.20.8` tenía `L2..L7` vacías en el backup (`QK_BOOT 0x7C00` no mapeado en capas activas), mientras que `1.1.0` mapea `MO(2)` en `L1[2,8]` (`LCtrl`) y `QK_BOOT 0x7C00` en `L2[3,13]` (`Backspace`), exigiendo pulsar primero `Fn`, luego `LCtrl` y luego `Backspace`, o usar **Bootmagic Lite** (`Esc [0,0]` al conectar USB, `0x08009D24 -> 0x0800AE18`) / botón físico.
    - **Precaución**: `L1[5,3]` (`Fn + Space`) corresponde a `0x7C03` (`QK_CLEAR_EEPROM`), nunca al bootloader.
+7. **[Driver HID/XAP Etapa 1 y Protocolo Exacto `RGBOverlay` en RAM (`1.1.0`)]**:
+   - Las rutas `0x02, 0x05..0x0C, 0x0F` operan sin bit `SECURE` (`flags=0x0200`); `GetMultipleRGBOverlayLEDs (0x02, 0x0B)` exige `13 B` exactos (`[layer, count(1..11), idx[11]]`, respuesta `44 B`) y `SetMultipleRGBOverlayLEDs (0x02, 0x0C)` exige `57 B` exactos (`[layer, count(<=11), idx[11], rgba[44]]`).
+   - Mapa físico `119` LEDs verificados (`KEY_LED_INDEX` `0..86` en `LAYOUT_tkl_ansi` + `32` perimetrales `87..118`) centralizado en `src/xap_hid.py` con `WinXapChannel` hilo-seguro (`RLock`), `CtrlV2XapClient`, escalado de potencia USB y envío diff incremental.
+   - En estado inicial de `1.1.0`, el flag global `RGBOverlay` arranca activo (`True`) mientras `L0..L7` arrancan deshabilitadas (`False`); `set_overlay_frame(..., auto_enable=True)` habilita ambos flags únicamente en RAM sin invocar `SaveRGBOverlay (0x02, 0x0F)`.
 
 ---
 
@@ -119,7 +123,7 @@
 ## 4. Plan de Trabajo en Etapas
 
 - **Etapa 0 (COMPLETADO)**: Inicialización Git, estructura desacoplada, `.env.example`, `scripts/test_env_config.py`, `scripts/probe_xap_readonly.py`, `scripts/flash_stock_1_1_0.py`, backups JSON/UF2 y upgrade verificado a firmware `1.1.0`.
-- **Etapa 1**: Driver HID/XAP en Python estándar (`src/xap_hid.py`) + smoke test en RAM.
+- **Etapa 1 (COMPLETADO)**: Driver HID/XAP en Python estándar (`src/xap_hid.py`), deduplicación en `scripts/`, suite `tests/test_xap_hid.py` + smoke test vivo en RAM (`scripts/smoke_test_etapa1.py`).
 - **Etapa 2**: Puente HTTP/SSE local (`src/bridge_server.py`) + `web/style.css` + `web/core.js` + Hub `web/index.html`.
 - **Etapa 3**: Editor visual `119` LEDs + modo Boost `255` PWM + Power Budget Guard (`web/lighting.html`, `web/brightness.html`, `src/compositor.py`).
 - **Etapa 4**: Motor de perfiles automáticos por ventana activa (`src/monitors/window_monitor.py`, `web/profiles.html`).
@@ -136,7 +140,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Diagnóstico y Plan** | Ingeniería Inversa + Plan | `docs/PLAN_MAESTRO.md` | - | **COMPLETADO** | Auditoría completa `app.asar`, firmware `0.20.8`/`1.1.0`/`via`/`vial`, `IS31FL3733`, WinRT WhatsApp. |
 | **Etapa 0** | Bootstrap + Backup + Repo Privado + Firmware `1.1.0` | `src/config.py`, `scripts/*.py`, `profiles/backup_ctrlv2_*.json`, `backup/CURRENT.UF2` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **COMPLETADO** | Repo privado `PATAGONIABIM/DROP_CTRL` sincronizado, backups `0.20.8` (JSON XAP + UF2 físico) guardados, `1.1.0` flasheado vía `TinyUF2` (`H:\CTRL_V2`) y verificado en vivo (`QMK 0.25.17`, `KeyboardCaps=0x39fff`, `RGBOverlay` activo). |
-| **Etapa 1** | Transporte HID/XAP | `src/xap_hid.py` | - | **PENDIENTE** | Driver `mi_02` en RAM y EEPROM. |
+| **Etapa 1** | Transporte HID/XAP | `src/xap_hid.py`, `tests/test_xap_hid.py`, `scripts/smoke_test_etapa1.py` | `scripts/probe_xap_readonly.py`, `scripts/backup_keyboard_config.py`, `scripts/flash_stock_1_1_0.py` | **COMPLETADO** | Driver `mi_02` hilo-seguro (`WinXapChannel`/`CtrlV2XapClient`), deduplicación Win32 en `scripts/`, 11 tests unitarios y smoke test en vivo en RAM (`119` LEDs, diff y boost `255` con restauración exacta, `0` escrituras EEPROM). |
 | **Etapa 2** | Puente Local + Hub | `src/bridge_server.py`, `web/index.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Loopback HTTP/SSE + Editorial Barlow. |
 | **Etapa 3** | Editor 119-LEDs + Boost | `web/lighting.html`, `web/brightness.html`, `src/compositor.py` | `web/style.css`, `web/core.js` | **PENDIENTE** | Mapa interactivo + `255 PWM` + Power Guard. |
 | **Etapa 4** | Perfiles por Programa | `src/monitors/window_monitor.py`, `web/profiles.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Hook foco ventana Windows. |
@@ -155,3 +159,6 @@
 - [x] Respaldar configuración actual de teclas, capas RGB y `ConfigBlob` (`scripts/backup_keyboard_config.py`).
 - [x] Crear repositorio privado `PATAGONIABIM/DROP_CTRL` en GitHub y sincronizar `main`.
 - [x] Flashear `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` vía `TinyUF2` (`CTRL_V2`) y confirmar `RGBOverlay` activo.
+- [x] Implementar driver HID/XAP thread-safe en `src/xap_hid.py` (`WinXapChannel`, `CtrlV2XapClient`, rutas `0x02`/`0x06.0x04`, lotes `13 B`/`57 B`, `KEY_LED_INDEX`, presupuesto USB).
+- [x] Eliminar duplicación Win32 HID en `scripts/probe_xap_readonly.py`, `scripts/backup_keyboard_config.py` y `scripts/flash_stock_1_1_0.py` reutilizando `src/xap_hid.py`.
+- [x] Incorporar suite unitaria offline `tests/test_xap_hid.py` (11 pruebas) y verificar smoke test vivo en RAM (`scripts/smoke_test_etapa1.py`) con restauración exacta sin escrituras EEPROM.

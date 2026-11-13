@@ -13,7 +13,8 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.probe_xap_readonly import (
+from src.xap_hid import (
+    CtrlV2XapClient,
     WinXapChannel,
     enumerate_drop_hid_interfaces,
     format_qmk_version,
@@ -160,33 +161,31 @@ def capture_full_backup() -> dict:
 
         rgb_overlay = None
         if kb_caps & (1 << 5):
-            st_oe, ov_en = chan.query(0x02, 0x05)
             led_count = len(blob.get("rgb_matrix", {}).get("layout", []))
+            client = CtrlV2XapClient(transport=chan)
+            snap = client.snapshot_overlay(range(layer_count))
             ov_layers = []
             for layer in range(layer_count):
-                st_le, le = chan.query(0x02, 0x07, bytes([layer]))
-                leds = []
-                for led_idx in range(led_count):
-                    st_led, rgba = chan.query(0x02, 0x09, bytes([layer, led_idx]))
-                    if st_led == 1 and len(rgba) >= 4:
-                        leds.append(
-                            {
-                                "led": led_idx,
-                                "r": rgba[0],
-                                "g": rgba[1],
-                                "b": rgba[2],
-                                "a": rgba[3],
-                            }
-                        )
+                pixels = snap.pixels_by_layer[layer][:led_count] if led_count else snap.pixels_by_layer[layer]
+                leds = [
+                    {
+                        "led": led_idx,
+                        "r": px.r,
+                        "g": px.g,
+                        "b": px.b,
+                        "a": px.a,
+                    }
+                    for led_idx, px in enumerate(pixels)
+                ]
                 ov_layers.append(
                     {
                         "layer": layer,
-                        "enable": bool(le[0]) if (st_le == 1 and le) else False,
+                        "enable": snap.layer_enables[layer],
                         "leds": leds,
                     }
                 )
             rgb_overlay = {
-                "enabled": bool(ov_en[0]) if (st_oe == 1 and ov_en) else False,
+                "enabled": snap.overlay_enabled,
                 "layers": ov_layers,
             }
 

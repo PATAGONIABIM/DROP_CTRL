@@ -15,7 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from scripts.probe_xap_readonly import collect_telemetry
+from src.xap_hid import collect_telemetry
 from src.config import load_config
 
 _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
