@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CTRL-Studio — Brillo 255 PWM y Guardia USB (Drop CTRL v2)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-kicker">DROP CTRL V2 // XAP 0xFF51 · 127.0.0.1</span>
+        <h1 class="brand-title">CTRL-Studio</h1>
+      </div>
+      <div class="topbar-meta">
+        <span id="sseStatus" class="badge-status is-muted">[SSE CONECTANDO]</span>
+        <span id="deviceStatus" class="badge-status is-muted" aria-live="polite">[SINCRONIZANDO]</span>
+      </div>
+    </header>
+
+    <nav class="nav-links" aria-label="Modulos CTRL-Studio">
+      <a class="nav-link" href="/">HUB</a>
+      <a class="nav-link" href="/lighting.html">ILUMINACION 119</a>
+      <a class="nav-link is-active" href="/brightness.html">BRILLO 255 PWM</a>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 4">PERFILES [ETAPA 4]</span>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 5">ALERTAS [ETAPA 5]</span>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 6">WHATSAPP [ETAPA 6]</span>
+    </nav>
+
+    <div id="errorBanner" class="banner" role="alert" aria-live="polite"></div>
+
+    <section class="stats-grid" aria-label="Telemetria del teclado">
+      <div class="stat-card">
+        <div class="stat-label">CANALES FISICOS</div>
+        <div id="statLeds" class="stat-val">--</div>
+        <div id="statLedsSub" class="stat-sub">87 teclas + 32 perimetro</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">LIMITE PWM ACTUAL</div>
+        <div id="statMaxPwm" class="stat-val">--</div>
+        <div id="statMaxPwmSub" class="stat-sub">Modo ESTANDAR | Tope HSV 191</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">FIRMWARE QMK / XAP</div>
+        <div id="statFw" class="stat-val">--</div>
+        <div id="statFwSub" class="stat-sub">Consultando HID mi_02</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">CARGA OVERLAY RAM</div>
+        <div id="statPower" class="stat-val">--</div>
+        <div id="statPowerSub" class="stat-sub">Presupuesto USB max 75%</div>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="card" aria-labelledby="brightnessCardTitle">
+        <div class="card-head">
+          <h2 id="brightnessCardTitle" class="card-title">MODO BOOST 255 PWM Y PRESUPUESTO USB</h2>
+          <button id="btnRefresh" type="button" class="btn">SINCRONIZAR RAM</button>
+        </div>
+        <div class="card-body">
+          <div class="toolbar">
+            <div class="field">
+              <label for="brightnessModeSelect">PERFIL PWM DE SALIDA</label>
+              <select id="brightnessModeSelect" class="select">
+                <option value="ESTANDAR">ESTANDAR (TECHO QMK 191 PWM)</option>
+                <option value="BOOST">BOOST LINEAL XAP (HASTA 255 PWM)</option>
+              </select>
+            </div>
+            <div class="field range-field">
+              <label for="budgetRange">LIMITE ENERGETICO USB (<span id="budgetVal">75%</span>)</label>
+              <input id="budgetRange" class="range-input" type="range" min="10" max="100" step="1" value="75">
+            </div>
+            <div class="field range-field">
+              <label for="gainRange">GANANCIA MAESTRA (<span id="gainVal">100%</span>)</label>
+              <input id="gainRange" class="range-input" type="range" min="0" max="100" step="1" value="100">
+            </div>
+            <button id="btnApply" type="button" class="btn btn-primary" disabled>APLICAR EN RAM</button>
+            <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
+          </div>
+
+          <div class="chip-row" aria-label="Limites USB recomendados y pruebas A/B">
+            <button type="button" class="chip" data-usb-budget="60">USB 2.0 CONSERVADOR (60%)</button>
+            <button type="button" class="chip" data-usb-budget="75">ESTANDAR SEGURO (75%)</button>
+            <button type="button" class="chip" data-usb-budget="90">USB 3.0 900mA (90%)</button>
+            <button type="button" class="chip" data-usb-budget="100">SIN TOPE AUTOMATICO (100%)</button>
+            <button id="btnCompareAB" type="button" class="btn" disabled>PRUEBA A/B: 191 VS 255</button>
+            <button id="btnDiagWhite" type="button" class="btn" disabled>TEST BLANCO 119 LEDs</button>
+            <span id="actionNotice" class="action-note" aria-live="polite">Marcador en esquina indica canal &gt; 191 PWM</span>
+          </div>
+
+          <div class="kbd-stage">
+            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Mapa de intensidad PWM de 119 LEDs"></div>
+          </div>
+
+          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
+            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
+            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
+            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
+            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="side-stack">
+        <section class="card" aria-labelledby="guardCardTitle">
+          <div class="card-head">
+            <h2 id="guardCardTitle" class="card-title">GUARDIA TERMICA Y ELECTRICA USB</h2>
+          </div>
+          <div class="card-body">
+            <div class="stat-label">USO DEL PRESUPUESTO APLICADO</div>
+            <div class="meter-track" aria-label="Medidor de carga energetica">
+              <div id="budgetMeterFill" class="meter-fill"></div>
+            </div>
+            <div class="table-container">
+              <table>
+                <tbody>
+                  <tr>
+                    <th>CARGA SOLICITADA (BRUTA)</th>
+                    <td id="rawPowerVal">--</td>
+                  </tr>
+                  <tr>
+                    <th>CARGA FINAL ENVIADA</th>
+                    <td id="finalPowerVal">--</td>
+                  </tr>
+                  <tr>
+                    <th>FACTOR DE ESCALA PROPORCIONAL</th>
+                    <td id="scaleFactorVal">--</td>
+                  </tr>
+                  <tr>
+                    <th>CORRIENTE ESTIMADA SOBRE 900 mA</th>
+                    <td id="estimatedMaVal">--</td>
+                  </tr>
+                  <tr>
+                    <th>LEDs POR ENCIMA DE 191 PWM</th>
+                    <td id="boostedCountVal">--</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="specCardTitle">
+          <div class="card-head">
+            <h2 id="specCardTitle" class="card-title">ARQUITECTURA PWM 191 VS 255</h2>
+          </div>
+          <div class="card-body">
+            <div class="table-container">
+              <table>
+                <thead>
+                  <tr>
+                    <th>PARAMETRO</th>
+                    <th>ESTANDAR</th>
+                    <th>BOOST LINEAL</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>TECHO CANAL</td>
+                    <td>191 PWM (74.9%)</td>
+                    <td>255 PWM (100%)</td>
+                  </tr>
+                  <tr>
+                    <td>ORIGEN</td>
+                    <td>HSV Firmware Drop</td>
+                    <td>XAP RGBOverlay RAM</td>
+                  </tr>
+                  <tr>
+                    <td>PROTECCION USB</td>
+                    <td>Limitado 191 + Guardia</td>
+                    <td>Escalado proporcional</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="logsCardTitle">
+          <div class="card-head">
+            <h2 id="logsCardTitle" class="card-title">REGISTRO EN VIVO (SSE / HID)</h2>
+          </div>
+          <div class="table-container log-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>NIVEL</th>
+                  <th>ORIGEN</th>
+                  <th>MENSAJE</th>
+                </tr>
+              </thead>
+              <tbody id="logBody">
+                <tr>
+                  <td colspan="4" class="muted">Esperando eventos SSE...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/core.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      window.CtrlStudio.initBrightnessPage();
+    });
+  </script>
+</body>
+</html>

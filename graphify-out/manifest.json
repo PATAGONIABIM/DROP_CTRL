@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794581923.5833352,
-    "seen": 1794581940.8370712,
-    "ast_hash": "0104aec61549512b9a88ea02976e31a8",
+    "mtime": 1794582574.0673003,
+    "seen": 1794582592.2746987,
+    "ast_hash": "f0ff3394061861064fac9d197ae5e64e",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
@@ -84,9 +84,9 @@
     "semantic_hash": ""
   },
   "src/bridge_server.py": {
-    "mtime": 1794581719.6871057,
-    "seen": 1794581799.0472407,
-    "ast_hash": "848e221bcdfc89c2b02be1c95520d8e8",
+    "mtime": 1794582160.2486305,
+    "seen": 1794582592.2746987,
+    "ast_hash": "13ca45ee6f1bf7d411e5c6c028dd7e16",
     "semantic_hash": ""
   },
   "tests/test_bridge_server.py": {
@@ -96,15 +96,45 @@
     "semantic_hash": ""
   },
   "web/core.js": {
-    "mtime": 1794581710.4880743,
-    "seen": 1794581799.0472407,
-    "ast_hash": "4c64d44f5573a2db14abaa69d4a361b8",
+    "mtime": 1794582283.586042,
+    "seen": 1794582592.2746987,
+    "ast_hash": "f50e09c7955f930e4d7e756f61311593",
     "semantic_hash": ""
   },
   "web/index.html": {
-    "mtime": 1794581897.3968337,
-    "seen": 1794581940.8370712,
-    "ast_hash": "fc73cafd827b7636e1fa2db76be35d3a",
+    "mtime": 1794582210.6674445,
+    "seen": 1794582592.2746987,
+    "ast_hash": "c20f52c72afe4703acf8cd8c10cde7dd",
+    "semantic_hash": ""
+  },
+  "scripts/smoke_test_etapa3.py": {
+    "mtime": 1794582507.3282228,
+    "seen": 1794582592.2746987,
+    "ast_hash": "ff9f2458a9c818a0e3c6dc4e72d94647",
+    "semantic_hash": ""
+  },
+  "src/compositor.py": {
+    "mtime": 1794582065.5214925,
+    "seen": 1794582592.2746987,
+    "ast_hash": "feed6596177c0970717e0d291972a231",
+    "semantic_hash": ""
+  },
+  "tests/test_compositor.py": {
+    "mtime": 1794582480.064856,
+    "seen": 1794582592.2746987,
+    "ast_hash": "64739136794afb293731482ef65d3f26",
+    "semantic_hash": ""
+  },
+  "web/brightness.html": {
+    "mtime": 1794582394.6766398,
+    "seen": 1794582592.2746987,
+    "ast_hash": "4913f5fca7f1bb52df81023041891414",
+    "semantic_hash": ""
+  },
+  "web/lighting.html": {
+    "mtime": 1794582393.1091726,
+    "seen": 1794582592.2746987,
+    "ast_hash": "996d9aed6bb53efd6230e265f40a183e",
     "semantic_hash": ""
   }
 }

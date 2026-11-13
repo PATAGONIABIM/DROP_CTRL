@@ -20,6 +20,13 @@ import time
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
+from src.compositor import (
+    PROFILES_DIR,
+    FrameCompositor,
+    list_lighting_presets,
+    load_lighting_preset,
+    save_lighting_preset,
+)
 from src.config import (
     PROJECT_ROOT,
     AppConfig,
@@ -43,7 +50,6 @@ from src.xap_hid import (
     enumerate_drop_hid_interfaces,
     find_drop_xap_interface,
     get_physical_layout,
-    scale_pixels_for_budget,
     validate_layer,
     validate_led_index,
 )
@@ -245,10 +251,12 @@ class BridgeState:
         interface_probe: Callable[[int, int, int, int], dict | None] | None = None,
         all_interfaces_probe: Callable[[int], list[dict]] | None = None,
         web_dir: Path | None = None,
+        profiles_dir: Path | None = None,
         bus: EventBus | None = None,
     ) -> None:
         self.config = config or load_config()
         self.web_dir = (web_dir or WEB_DIR).resolve()
+        self.profiles_dir = (profiles_dir or PROFILES_DIR).resolve()
         self.bus = bus or EventBus()
         self._lock = threading.RLock()
         self._client_factory = client_factory or (
@@ -262,6 +270,10 @@ class BridgeState:
         self._client: CtrlV2XapClient | None = None
         self._layout = get_physical_layout()
 
+        self.compositor = FrameCompositor(
+            brightness_mode=self.config.brightness_mode,
+            max_power_budget_pct=self.config.max_power_budget_pct,
+        )
         self._brightness_mode = self.config.brightness_mode
         self._max_power_budget_pct = self.config.max_power_budget_pct
         self._active_layer = 0
@@ -362,7 +374,9 @@ class BridgeState:
                 "max_pwm": max_pwm,
                 "hsv_max_pwm": RGB_MATRIX_MAX_VAL,
                 "max_power_budget_pct": self._max_power_budget_pct,
+                "master_gain": round(self.compositor.master_gain, 3),
                 "estimated_power_pct": est_power,
+                "power_report": self.compositor.compose()[1].to_dict(),
             },
             "hardware": {
                 "led_count": LED_COUNT,
@@ -400,10 +414,11 @@ class BridgeState:
                 rgbm = client.get_rgb_matrix_config()
 
                 if ov_supported and (sync_pixels or self._active_layer not in self._overlay_synced_layers):
-                    self._overlay_cache[self._active_layer] = client.get_all_rgb_overlay_leds(
-                        self._active_layer
-                    )
+                    synced = client.get_all_rgb_overlay_leds(self._active_layer)
+                    self._overlay_cache[self._active_layer] = synced
                     self._overlay_synced_layers.add(self._active_layer)
+                    if all(px.a == 0 for px in self.compositor.get_layer_pixels("base")):
+                        self.compositor.set_layer_pixels("base", synced, enabled=True)
 
                 iface_info = None
                 try:
@@ -452,7 +467,9 @@ class BridgeState:
                         "max_pwm": max_pwm,
                         "hsv_max_pwm": RGB_MATRIX_MAX_VAL,
                         "max_power_budget_pct": self._max_power_budget_pct,
+                        "master_gain": round(self.compositor.master_gain, 3),
                         "estimated_power_pct": est_power,
+                        "power_report": self.compositor.compose()[1].to_dict(),
                     },
                     "hardware": {
                         "led_count": LED_COUNT,
@@ -600,17 +617,13 @@ class BridgeState:
                     base=base,
                 )
 
-            channel_cap = 255 if mode == "BOOST" else RGB_MATRIX_MAX_VAL
-            capped = [
-                RgbaPixel(
-                    r=min(channel_cap, px.r),
-                    g=min(channel_cap, px.g),
-                    b=min(channel_cap, px.b),
-                    a=px.a,
-                )
-                for px in target
-            ]
-            scaled, scale_factor = scale_pixels_for_budget(capped, budget_pct)
+            self.compositor.set_brightness_controls(
+                brightness_mode=mode,
+                max_power_budget_pct=budget_pct,
+                master_gain=float(payload["master_gain"]) if "master_gain" in payload else None,
+            )
+            self.compositor.set_layer_pixels("base", target, enabled=True)
+            scaled, report = self.compositor.compose()
             tx_packets = client.set_overlay_frame(
                 layer,
                 scaled,
@@ -623,14 +636,15 @@ class BridgeState:
             self._max_power_budget_pct = budget_pct
             self._overlay_cache[layer] = scaled
 
-            est_power = round(compute_frame_power_ratio(scaled) * 100.0, 1)
+            est_power = round(report.final_power_pct, 1)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             overlay_payload = {
                 "layer": layer,
                 "tx_packets": tx_packets,
                 "brightness_mode": mode,
-                "scale_factor": round(scale_factor, 4),
+                "scale_factor": round(report.scale_factor, 4),
                 "estimated_power_pct": est_power,
+                "power_report": report.to_dict(),
                 "overlay_enabled": status["keyboard"]["rgb_overlay_enabled"],
                 "layer_enable": status["keyboard"]["active_layer_overlay_enabled"],
                 "pixels": [[px.r, px.g, px.b, px.a] for px in scaled],
@@ -666,6 +680,7 @@ class BridgeState:
                 client.set_rgb_overlay_layer_enable(layer, False)
                 action = "layer_disabled"
 
+            self.compositor.set_layer_pixels("base", self._overlay_cache[layer], enabled=True)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             pixels = self._overlay_cache.get(
                 layer, [RgbaPixel.transparent() for _ in range(LED_COUNT)]
@@ -682,7 +697,8 @@ class BridgeState:
             return result
 
     def set_matrix_ram(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Actualiza RGB Matrix global (`0x06.0x04.0x04`) en RAM (`persist=False`)."""
+        """Actualiza RGB Matrix global (`0x06.0x04.0x04`) en RAM (`confirm_eeprom` opcional)."""
+        persist = bool(payload.get("confirm_eeprom", False))
         with self._lock:
             client = self._ensure_client()
             current = client.get_rgb_matrix_config()
@@ -695,14 +711,155 @@ class BridgeState:
                 speed=int(payload.get("speed", current.speed)),
                 flags=int(payload.get("flags", current.flags)),
             )
-            client.set_rgb_matrix_config(updated, persist=False)
+            client.set_rgb_matrix_config(updated, persist=persist)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             self.append_log(
-                "INFO",
+                "WARN" if persist else "INFO",
                 "MATRIX",
-                f"RGB Matrix RAM: enable={updated.enable} mode={updated.mode} val={updated.val}",
+                f"RGB Matrix {'EEPROM' if persist else 'RAM'}: enable={updated.enable} mode={updated.mode} val={updated.val}",
             )
             return status["lighting"]["rgb_matrix"]
+
+    def get_compositor_payload(self) -> dict[str, Any]:
+        """Estado actual del compositor multicapa RGBA, energia USB y presets."""
+        with self._lock:
+            composed, report = self.compositor.compose()
+            base_pixels = self.compositor.get_layer_pixels("base")
+            return {
+                "active_layer": self._active_layer,
+                "layers": self.compositor.describe_layers(),
+                "power_report": report.to_dict(),
+                "pixels": [[px.r, px.g, px.b, px.a] for px in composed],
+                "base_pixels": [[px.r, px.g, px.b, px.a] for px in base_pixels],
+                "presets": list_lighting_presets(self.profiles_dir),
+            }
+
+    def update_brightness(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Actualiza modo ESTANDAR/BOOST, presupuesto USB y ganancia maestra en RAM."""
+        mode = payload.get("brightness_mode")
+        budget = payload.get("max_power_budget_pct", payload.get("budget_pct"))
+        gain = payload.get("master_gain")
+        apply_now = bool(payload.get("apply_now", True))
+        auto_enable = bool(payload.get("auto_enable", False))
+
+        with self._lock:
+            self.compositor.set_brightness_controls(
+                brightness_mode=str(mode) if mode is not None else None,
+                max_power_budget_pct=int(budget) if budget is not None else None,
+                master_gain=float(gain) if gain is not None else None,
+            )
+            self._brightness_mode = self.compositor.brightness_mode
+            self._max_power_budget_pct = self.compositor.max_power_budget_pct
+
+            composed, report = self.compositor.compose()
+            tx_packets = 0
+            if apply_now and self._last_connected:
+                client = self._ensure_client()
+                if client.supports_rgb_overlay():
+                    layer_active = client.get_rgb_overlay_layer_enable(self._active_layer)
+                    has_lit = any(px.a > 0 for px in self.compositor.get_layer_pixels("base"))
+                    if layer_active or auto_enable or has_lit:
+                        if self._pre_edit_snapshot is None and (layer_active or auto_enable):
+                            self._pre_edit_snapshot = client.snapshot_overlay((self._active_layer,))
+                        current = self._overlay_cache.get(self._active_layer)
+                        tx_packets = client.set_overlay_frame(
+                            self._active_layer,
+                            composed,
+                            previous=current,
+                            auto_enable=layer_active or auto_enable,
+                        )
+                        self._overlay_cache[self._active_layer] = composed
+
+            status = self.refresh_status(sync_pixels=False, emit_event=True)
+            result = {
+                "tx_packets": tx_packets,
+                "power_report": report.to_dict(),
+                "pixels": [[px.r, px.g, px.b, px.a] for px in composed],
+                "lighting": status["lighting"],
+            }
+            self.bus.publish("overlay_updated", result)
+            self.append_log(
+                "INFO",
+                "BRILLO",
+                f"Modo={report.brightness_mode} | presupuesto={report.max_power_budget_pct}% | "
+                f"gain={report.master_gain:.2f} | max_pwm={report.max_channel_pwm} | est={report.final_power_pct:.1f}%",
+            )
+            return result
+
+    def list_presets(self) -> dict[str, Any]:
+        return list_lighting_presets(self.profiles_dir)
+
+    def save_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        name = str(payload.get("name", "")).strip()
+        if not name:
+            raise ValueError("Falta 'name' para guardar el preset.")
+        with self._lock:
+            if "pixels" in payload:
+                raw_pixels = payload["pixels"]
+                if not isinstance(raw_pixels, list) or len(raw_pixels) != LED_COUNT:
+                    raise ValueError(f"pixels debe tener {LED_COUNT} elementos")
+                pixels = [parse_color_input(item) for item in raw_pixels]
+            else:
+                pixels = self.compositor.get_layer_pixels("base")
+
+            saved_path = save_lighting_preset(
+                name,
+                pixels,
+                brightness_mode=str(payload.get("brightness_mode", self._brightness_mode)),
+                max_power_budget_pct=int(payload.get("max_power_budget_pct", self._max_power_budget_pct)),
+                master_gain=float(payload.get("master_gain", self.compositor.master_gain)),
+                profiles_dir=self.profiles_dir,
+            )
+            self.append_log("INFO", "PRESET", f"Preset guardado en {saved_path.name}")
+            return {
+                "id": saved_path.stem,
+                "file": saved_path.name,
+                "presets": list_lighting_presets(self.profiles_dir),
+            }
+
+    def load_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
+        preset_id = str(payload.get("id", "")).strip()
+        if not preset_id:
+            raise ValueError("Falta 'id' de preset a cargar.")
+        loaded = load_lighting_preset(preset_id, profiles_dir=self.profiles_dir)
+        apply_body: dict[str, Any] = {
+            "layer": int(payload.get("layer", self._active_layer)),
+            "pixels": [[px.r, px.g, px.b, px.a] for px in loaded["pixels"]],
+            "brightness_mode": loaded["brightness_mode"],
+            "auto_enable": bool(payload.get("auto_enable", True)),
+        }
+        if loaded["max_power_budget_pct"] is not None:
+            apply_body["budget_pct"] = int(loaded["max_power_budget_pct"])
+        if loaded["master_gain"] is not None:
+            apply_body["master_gain"] = float(loaded["master_gain"])
+
+        result = self.apply_overlay(apply_body)
+        result["preset_id"] = loaded["id"]
+        result["preset_title"] = loaded["title"]
+        return result
+
+    def commit_overlay_eeprom(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Persiste manualmente RGBOverlay (3817 B) en EEPROM solo bajo confirmacion explicita."""
+        if payload.get("confirm") is not True:
+            raise ValueError("Se requiere confirm=true explicito para escribir en EEPROM.")
+        with self._lock:
+            client = self._ensure_client()
+            if not client.supports_rgb_overlay():
+                raise XapHidError("Firmware sin soporte SaveRGBOverlay (requiere 1.1.0).")
+            client.save_rgb_overlay()
+            if payload.get("persist_matrix") is True:
+                cfg = client.get_rgb_matrix_config()
+                client.set_rgb_matrix_config(cfg, persist=True)
+            self.append_log(
+                "WARN",
+                "EEPROM",
+                "Guardado manual ejecutado: RGBOverlay persistido en memoria EEPROM (3817 B).",
+            )
+            return {
+                "committed": True,
+                "bytes_written": 3817,
+                "timestamp_utc": utc_now_iso(),
+            }
 
 
 class CtrlBridgeServer(ThreadingHTTPServer):
@@ -913,6 +1070,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
             return
 
+        if route == "/api/compositor":
+            self._send_json(HTTPStatus.OK, self.server.state.get_compositor_payload())
+            return
+
+        if route == "/api/presets":
+            self._send_json(HTTPStatus.OK, self.server.state.list_presets())
+            return
+
         if route == "/api/events":
             self._handle_sse()
             return
@@ -944,6 +1109,26 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if route == "/api/overlay/stop":
                 result = self.server.state.stop_overlay(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/overlay/commit":
+                result = self.server.state.commit_overlay_eeprom(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/brightness":
+                result = self.server.state.update_brightness(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/presets/save":
+                result = self.server.state.save_preset(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/presets/load":
+                result = self.server.state.load_preset(body)
                 self._send_json(HTTPStatus.OK, result)
                 return
 

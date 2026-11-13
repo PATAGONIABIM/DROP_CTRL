@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CTRL-Studio — Editor Visual 119 LEDs (Drop CTRL v2)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-kicker">DROP CTRL V2 // XAP 0xFF51 · 127.0.0.1</span>
+        <h1 class="brand-title">CTRL-Studio</h1>
+      </div>
+      <div class="topbar-meta">
+        <span id="sseStatus" class="badge-status is-muted">[SSE CONECTANDO]</span>
+        <span id="deviceStatus" class="badge-status is-muted" aria-live="polite">[SINCRONIZANDO]</span>
+      </div>
+    </header>
+
+    <nav class="nav-links" aria-label="Modulos CTRL-Studio">
+      <a class="nav-link" href="/">HUB</a>
+      <a class="nav-link is-active" href="/lighting.html">ILUMINACION 119</a>
+      <a class="nav-link" href="/brightness.html">BRILLO 255 PWM</a>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 4">PERFILES [ETAPA 4]</span>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 5">ALERTAS [ETAPA 5]</span>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 6">WHATSAPP [ETAPA 6]</span>
+    </nav>
+
+    <div id="errorBanner" class="banner" role="alert" aria-live="polite"></div>
+
+    <section class="stats-grid" aria-label="Telemetria del teclado">
+      <div class="stat-card">
+        <div class="stat-label">CANALES FISICOS</div>
+        <div id="statLeds" class="stat-val">--</div>
+        <div id="statLedsSub" class="stat-sub">87 teclas + 32 perimetro</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">LIMITE PWM ACTUAL</div>
+        <div id="statMaxPwm" class="stat-val">--</div>
+        <div id="statMaxPwmSub" class="stat-sub">Modo ESTANDAR | Tope HSV 191</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">FIRMWARE QMK / XAP</div>
+        <div id="statFw" class="stat-val">--</div>
+        <div id="statFwSub" class="stat-sub">Consultando HID mi_02</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">CARGA OVERLAY RAM</div>
+        <div id="statPower" class="stat-val">--</div>
+        <div id="statPowerSub" class="stat-sub">Presupuesto USB max 75%</div>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="card" aria-labelledby="editorCardTitle">
+        <div class="card-head">
+          <h2 id="editorCardTitle" class="card-title">EDITOR VISUAL 119 LEDs (CAPA 0 · SOLO RAM)</h2>
+          <button id="btnRefresh" type="button" class="btn">SINCRONIZAR RAM</button>
+        </div>
+        <div class="card-body">
+          <div class="toolbar">
+            <div class="field">
+              <label for="toolMode">HERRAMIENTA CLICK</label>
+              <select id="toolMode" class="select">
+                <option value="brush">PINCEL (PINTAR AL CLICK)</option>
+                <option value="select">SELECCIONAR SIN PINTAR</option>
+                <option value="erase">BORRADOR (ALPHA 0 PASS-THROUGH)</option>
+                <option value="eyedrop">CUENTAGOTAS (COPIAR LED)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="colorPicker">HEX</label>
+              <div class="swatch-wrap">
+                <input id="colorPicker" class="swatch" type="color" value="#00dcff" aria-label="Color hex">
+              </div>
+            </div>
+            <div class="field">
+              <label for="rInput">R</label>
+              <input id="rInput" class="input num-short" type="number" min="0" max="255" value="0">
+            </div>
+            <div class="field">
+              <label for="gInput">G</label>
+              <input id="gInput" class="input num-short" type="number" min="0" max="255" value="220">
+            </div>
+            <div class="field">
+              <label for="bInput">B</label>
+              <input id="bInput" class="input num-short" type="number" min="0" max="255" value="255">
+            </div>
+            <div class="field range-field">
+              <label for="alphaRange">ALPHA OVERLAY (<span id="alphaVal">255</span>)</label>
+              <input id="alphaRange" class="range-input" type="range" min="0" max="255" value="255">
+            </div>
+            <div class="field">
+              <label for="brightnessSelect">TECHO PWM</label>
+              <select id="brightnessSelect" class="select">
+                <option value="BOOST">BOOST LINEAL (MAX 255)</option>
+                <option value="ESTANDAR">ESTANDAR (TOPE 191)</option>
+              </select>
+            </div>
+            <label class="checkbox-field">
+              <input id="autoLiveCheck" type="checkbox" checked>
+              AUTO-RAM LIVE
+            </label>
+          </div>
+
+          <div class="toolbar">
+            <div id="paletteRow" class="palette-row" aria-label="Paleta rapida RGBA"></div>
+            <button id="btnPaintSelected" type="button" class="btn btn-primary">PINTAR SELECCION</button>
+            <button id="btnClearSelected" type="button" class="btn">LIMPIAR SELECCION (A=0)</button>
+            <button id="btnApply" type="button" class="btn btn-primary" disabled>APLICAR EN RAM</button>
+            <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
+            <span id="selectionCount" class="action-note">1 LED(s)</span>
+          </div>
+
+          <div class="chip-row" aria-label="Seleccion rapida por zonas">
+            <button type="button" class="chip" data-select-zone="all">TODOS (119)</button>
+            <button type="button" class="chip" data-select-zone="keys">TECLAS (87)</button>
+            <button type="button" class="chip" data-select-zone="underglow">PERIMETRO (32)</button>
+            <button type="button" class="chip" data-select-zone="f_row">FILA F1..F12</button>
+            <button type="button" class="chip" data-select-zone="wasd">WASD</button>
+            <button type="button" class="chip" data-select-zone="arrows">FLECHAS</button>
+            <button type="button" class="chip" data-select-zone="indicators">INDICADORES</button>
+            <button type="button" class="chip" data-select-zone="none">NINGUNO</button>
+            <span id="actionNotice" class="action-note" aria-live="polite">Click = 1 LED · Ctrl+Click = Multi · Shift+Click = Rango</span>
+          </div>
+
+          <div class="kbd-stage">
+            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Editor interactivo de 119 LEDs Drop CTRL v2"></div>
+          </div>
+
+          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
+            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
+            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
+            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
+            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="side-stack">
+        <section class="card" aria-labelledby="presetsCardTitle">
+          <div class="card-head">
+            <h2 id="presetsCardTitle" class="card-title">PRESETS Y ARCHIVOS JSON</h2>
+          </div>
+          <div class="card-body">
+            <div class="control-grid">
+              <div class="field">
+                <label for="presetSelect">PRESETS DISPONIBLES</label>
+                <select id="presetSelect" class="select"></select>
+              </div>
+              <button id="btnLoadPreset" type="button" class="btn btn-primary">CARGAR EN RAM</button>
+            </div>
+            <div class="toolbar">
+              <div class="field">
+                <label for="presetNameInput">NOMBRE DE PRESET NUEVO</label>
+                <input id="presetNameInput" class="input" type="text" placeholder="mi_escritorio_boost">
+              </div>
+              <button id="btnSavePreset" type="button" class="btn">GUARDAR LOCAL</button>
+              <button id="btnExportJson" type="button" class="btn">EXPORTAR JSON</button>
+              <input id="importJsonInput" class="file-hidden" type="file" accept=".json,application/json">
+              <button id="btnImportJson" type="button" class="btn">IMPORTAR JSON</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="matrixCardTitle">
+          <div class="card-head">
+            <h2 id="matrixCardTitle" class="card-title">ANIMACION QMK BASE (SOLO RAM · NO EEPROM)</h2>
+          </div>
+          <div class="card-body">
+            <div class="toolbar">
+              <label class="checkbox-field">
+                <input id="matrixEnable" type="checkbox" checked>
+                RGB MATRIX ACTIVO
+              </label>
+              <div class="field">
+                <label for="matrixMode">MODO QMK</label>
+                <input id="matrixMode" class="input num-short" type="number" min="0" max="44" value="1">
+              </div>
+              <div class="field">
+                <label for="matrixHue">HUE</label>
+                <input id="matrixHue" class="input num-short" type="number" min="0" max="255" value="0">
+              </div>
+              <div class="field">
+                <label for="matrixSat">SAT</label>
+                <input id="matrixSat" class="input num-short" type="number" min="0" max="255" value="255">
+              </div>
+              <div class="field">
+                <label for="matrixVal">VAL (MAX 191)</label>
+                <input id="matrixVal" class="input num-short" type="number" min="0" max="191" value="159">
+              </div>
+              <div class="field">
+                <label for="matrixSpeed">SPEED</label>
+                <input id="matrixSpeed" class="input num-short" type="number" min="0" max="255" value="127">
+              </div>
+              <button id="btnMatrixApply" type="button" class="btn" disabled>APLICAR MATRIX RAM</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="eepromCardTitle">
+          <div class="card-head">
+            <h2 id="eepromCardTitle" class="card-title">PERSISTENCIA EEPROM MANUAL (CONFIRMACION DOBLE)</h2>
+          </div>
+          <div class="card-body">
+            <p class="stat-sub">
+              Los cambios normales solo viven en RAM. Usa esta accion unicamente si deseas grabar el snapshot actual (3817 B) en la memoria flash no volatil del teclado.
+            </p>
+            <div class="toolbar">
+              <button id="btnEepromPrep" type="button" class="btn" disabled>PREPARAR GUARDADO EEPROM</button>
+            </div>
+            <div id="eepromConfirmBox" class="confirm-strip" role="alert">
+              <span>ESCRITURA PERMANENTE FLASH EEPROM: CONFIRMA PARA EJECUTAR SaveRGBOverlay</span>
+              <button id="btnEepromConfirm" type="button" class="btn btn-primary">CONFIRMAR EEPROM</button>
+              <button id="btnEepromCancel" type="button" class="btn">CANCELAR</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="logsCardTitle">
+          <div class="card-head">
+            <h2 id="logsCardTitle" class="card-title">REGISTRO EN VIVO (SSE / HID)</h2>
+          </div>
+          <div class="table-container log-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>NIVEL</th>
+                  <th>ORIGEN</th>
+                  <th>MENSAJE</th>
+                </tr>
+              </thead>
+              <tbody id="logBody">
+                <tr>
+                  <td colspan="4" class="muted">Esperando eventos SSE...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/core.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      window.CtrlStudio.initLightingPage();
+    });
+  </script>
+</body>
+</html>
