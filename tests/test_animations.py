@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -376,6 +377,292 @@ class TestAnimationEngineExtended(unittest.TestCase):
             self.assertFalse(enabled2)
             self.assertEqual(fps2, 45)
             self.assertEqual(len(tracks2), 1)
+
+    def test_fade_continuous_color_shift_axes_and_reverse_wave_direction(self) -> None:
+        engine = AnimationEngine()
+        # Continuous fade_in_out with min_alpha and finite repeat_count
+        breath = AnimationTrack(
+            id="breath_rep",
+            name="Breath",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[0],
+            effect="fade_in_out",
+            params={
+                "color": [0, 200, 255, 255],
+                "min_alpha": 40,
+                "period_ms": 1000,
+                "curve": "ease_in_out",
+                "once": False,
+                "repeat_count": 2,
+            },
+        )
+        engine.upsert_track(breath, start_time=0.0)
+        self.assertEqual(engine.evaluate_track_pixels(breath, now_mono=0.0)[0].a, 40)
+        self.assertEqual(engine.evaluate_track_pixels(breath, now_mono=0.5)[0].a, 255)
+        self.assertTrue(engine.has_continuous_work(now_mono=1.5))
+        self.assertEqual(engine.evaluate_track_pixels(breath, now_mono=2.1)[0].a, 0)
+        self.assertFalse(engine.has_continuous_work(now_mono=2.1))
+
+        # sync_palette with repeat_count > 0
+        sync_track = AnimationTrack(
+            id="sync_pal",
+            name="Sync",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[1],
+            effect="color_shift",
+            params={
+                "submode": "sync_palette",
+                "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "period_ms": 1000,
+                "repeat_count": 1,
+            },
+        )
+        engine.upsert_track(sync_track, start_time=0.0)
+        self.assertEqual(engine.evaluate_track_pixels(sync_track, now_mono=0.0)[1], RgbaPixel(255, 0, 0, 255))
+        self.assertEqual(engine.evaluate_track_pixels(sync_track, now_mono=0.5)[1], RgbaPixel(0, 0, 255, 255))
+        self.assertEqual(engine.evaluate_track_pixels(sync_track, now_mono=1.1)[1].a, 0)
+
+        # Spatial wave propagation: LED 99 (qx=0, left), LED 95 (qx=75), LED 90 (qx=167), LED 87 (qx=224, right)
+        fwd_wave = AnimationTrack(
+            id="fwd_wave",
+            name="Forward Wave",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="custom_order",
+            leds=[99, 95, 90, 87],
+            effect="color_shift",
+            params={
+                "submode": "spatial_wave",
+                "axis": "x",
+                "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "period_ms": 1000,
+                "wave_cycles": 1.0,
+                "reverse": False,
+            },
+        )
+        rev_wave = AnimationTrack(
+            id="rev_wave",
+            name="Reverse Wave",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="custom_order",
+            leds=[99, 95, 90, 87],
+            effect="color_shift",
+            params={
+                "submode": "spatial_wave",
+                "axis": "x",
+                "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "period_ms": 1000,
+                "wave_cycles": 1.0,
+                "reverse": True,
+            },
+        )
+        engine.upsert_track(fwd_wave, start_time=0.0)
+        engine.upsert_track(rev_wave, start_time=0.0)
+        # Forward: red peak (local_phase~0) moves left->right (qx=75 at t=0.33s -> qx=167 at t=0.75s)
+        f_early = engine.evaluate_track_pixels(fwd_wave, now_mono=0.33)
+        f_late = engine.evaluate_track_pixels(fwd_wave, now_mono=0.75)
+        self.assertGreater(f_early[95].r, f_early[90].r)
+        self.assertGreater(f_late[90].r, f_late[95].r)
+        # Reverse: red peak moves right->left (qx=167 at t=0.25s -> qx=75 at t=0.67s)
+        r_early = engine.evaluate_track_pixels(rev_wave, now_mono=0.25)
+        r_late = engine.evaluate_track_pixels(rev_wave, now_mono=0.67)
+        self.assertGreater(r_early[90].r, r_early[95].r)
+        self.assertGreater(r_late[95].r, r_late[90].r)
+
+        # Verify rtl, y, radial spatial axes produce distinct outputs across geometry
+        for axis in ("rtl", "y", "radial"):
+            ax_track = AnimationTrack(
+                id=f"ax_{axis}",
+                name=axis,
+                scope="compositor_layer",
+                scope_id="base",
+                target_mode="region",
+                region="all",
+                effect="color_shift",
+                params={"submode": "spatial_wave", "axis": axis, "period_ms": 1000},
+            )
+            px = engine.evaluate_track_pixels(ax_track, now_mono=0.2)
+            self.assertNotEqual(px[0], px[87])
+
+    def test_engine_lifecycle_touch_edges_and_identity_resolution(self) -> None:
+        engine = AnimationEngine()
+        touch_track = AnimationTrack(
+            id="t_touch",
+            name="Touch",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="region",
+            region="all",
+            effect="touch_reactive",
+            params={"submode": "key_fade", "fade_out_ms": 200},
+        )
+        engine.upsert_track(touch_track, start_time=0.0)
+        # Idle touch track does not keep continuous work active
+        self.assertFalse(engine.has_continuous_work(now_mono=1.0))
+
+        # Key release (pressed=False) does not trigger a pulse
+        self.assertFalse(engine.record_touch(35, pressed=False, now_mono=1.0))
+        self.assertFalse(engine.has_continuous_work(now_mono=1.0))
+
+        # Key press activates touch work, then decays back to idle
+        self.assertTrue(engine.record_touch(35, pressed=True, now_mono=1.0))
+        self.assertTrue(engine.has_continuous_work(now_mono=1.05))
+        self.assertFalse(engine.has_continuous_work(now_mono=1.3))
+
+        # set_touch_reactive_enabled(False) clears and suppresses touches
+        self.assertTrue(engine.record_touch(35, pressed=True, now_mono=2.0))
+        engine.set_touch_reactive_enabled(False)
+        self.assertFalse(engine.has_continuous_work(now_mono=2.05))
+        self.assertFalse(engine.record_touch(35, pressed=True, now_mono=2.1))
+
+        # set_track_enabled restarts timer cleanly on re-enable
+        blink = AnimationTrack(
+            id="t_blink",
+            name="Blink",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[0],
+            effect="on_off",
+            params={"on_ms": 100, "off_ms": 100, "repeat_count": 1},
+        )
+        engine.upsert_track(blink, start_time=0.0)
+        self.assertTrue(engine.has_continuous_work(now_mono=0.1))
+        self.assertFalse(engine.has_continuous_work(now_mono=0.3))
+        self.assertTrue(engine.set_track_enabled("t_blink", False))
+        self.assertFalse(engine.has_continuous_work(now_mono=0.3))
+        self.assertTrue(engine.set_track_enabled("t_blink", True, now_mono=5.0))
+        self.assertTrue(engine.has_continuous_work(now_mono=5.05))
+
+        # Identity check in _resolve_start_time distinguishes persistent vs ephemeral with same id
+        p_same = AnimationTrack(
+            id="shared_id",
+            name="P",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[0],
+            effect="on_off",
+            params={"on_ms": 100, "off_ms": 100, "repeat_count": 1},
+        )
+        e_same = AnimationTrack(
+            id="shared_id",
+            name="E",
+            scope="alert_rule",
+            scope_id="alert",
+            target_mode="single_key",
+            leds=[0],
+            effect="on_off",
+            params={"on_ms": 100, "off_ms": 100, "repeat_count": 1},
+        )
+        engine.upsert_track(p_same, start_time=0.0)
+        engine.upsert_ephemeral_track(e_same, start_time=10.0)
+        self.assertEqual(engine.evaluate_track_pixels(p_same, now_mono=10.05)[0].a, 0)
+        self.assertEqual(engine.evaluate_track_pixels(e_same, now_mono=10.05)[0].a, 255)
+
+        # replace_persistent_tracks, clear_ephemeral_tracks, clear_tracks
+        engine.replace_persistent_tracks([blink], now_mono=20.0)
+        self.assertEqual([t.id for t in engine.list_tracks()], ["t_blink"])
+        self.assertEqual([t.id for t in engine.list_tracks(include_ephemeral=True)], ["t_blink", "shared_id"])
+        engine.clear_ephemeral_tracks()
+        self.assertEqual([t.id for t in engine.list_tracks(include_ephemeral=True)], ["t_blink"])
+        engine.clear_tracks()
+        self.assertEqual(engine.list_tracks(include_ephemeral=True), [])
+
+    def test_validation_null_params_bool_nan_signed_hex_and_corrupt_store(self) -> None:
+        # JSON null optional params fall back to defaults safely
+        null_fade = AnimationTrack.from_dict(
+            {
+                "id": "null_fade",
+                "effect": "fade_in_out",
+                "target_mode": "single_key",
+                "leds": [0],
+                "params": {
+                    "color": None,
+                    "color_b": None,
+                    "curve": None,
+                    "min_alpha": None,
+                    "period_ms": None,
+                    "once": None,
+                    "fade_in_ms": None,
+                    "hold_ms": None,
+                    "fade_out_ms": None,
+                    "repeat_count": None,
+                },
+            }
+        )
+        self.assertEqual(null_fade.params["curve"], "sine")
+        self.assertEqual(null_fade.params["min_alpha"], 0)
+
+        null_shift = AnimationTrack.from_dict(
+            {
+                "id": "null_shift",
+                "effect": "color_shift",
+                "target_mode": "single_key",
+                "leds": [0],
+                "params": {
+                    "submode": None,
+                    "axis": None,
+                    "direction": None,
+                    "colors": None,
+                    "saturation": None,
+                    "value": None,
+                    "alpha": None,
+                    "period_ms": None,
+                    "wave_cycles": None,
+                    "reverse": None,
+                    "spectrum": None,
+                    "repeat_count": None,
+                },
+            }
+        )
+        self.assertEqual(null_shift.params["submode"], "sync_palette")
+        self.assertEqual(null_shift.params["axis"], "x")
+        self.assertEqual(null_shift.params["alpha"], 255)
+
+        null_vol = AnimationTrack.from_dict(
+            {
+                "id": "null_vol",
+                "effect": "volume_meter",
+                "target_mode": "region",
+                "region": "f_row",
+                "params": {"submode": None, "mode": None, "display_mode": None, "osd": False},
+            }
+        )
+        self.assertEqual(null_vol.params["submode"], "bar_and_color_shift")
+        self.assertEqual(null_vol.params["display_mode"], "always")
+
+        # Reject bools, NaN/inf, and malformed hex colors
+        bad_cases = [
+            {"id": "b_prio", "target_mode": "all_keys", "priority": True},
+            {"id": "b_alpha", "target_mode": "all_keys", "effect": "fade_in_out", "params": {"min_alpha": True}},
+            {"id": "b_rep", "target_mode": "all_keys", "effect": "on_off", "params": {"repeat_count": False}},
+            {"id": "b_c_alpha", "target_mode": "all_keys", "effect": "color_shift", "params": {"alpha": True}},
+            {"id": "nan_per", "target_mode": "all_keys", "effect": "fade_in_out", "params": {"period_ms": float("nan")}},
+            {"id": "inf_hold", "target_mode": "all_keys", "effect": "fade_in_out", "params": {"hold_ms": float("inf")}},
+            {"id": "nan_sat", "target_mode": "all_keys", "effect": "color_shift", "params": {"saturation": float("nan")}},
+            {"id": "signed_hex", "target_mode": "all_keys", "effect": "fade_in_out", "params": {"color": "+1+2+3"}},
+            {"id": "multi_hash", "target_mode": "all_keys", "effect": "fade_in_out", "params": {"color": "###00ff00"}},
+            {"id": "bool_chan", "target_mode": "all_keys", "effect": "fade_in_out", "params": {"color": [True, 0, 0, 255]}},
+        ]
+        for payload in bad_cases:
+            with self.subTest(case=payload["id"]):
+                with self.assertRaises(ValueError):
+                    AnimationTrack.from_dict(payload)
+
+        # Malformed store payloads rejected cleanly
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / ANIMATIONS_FILENAME
+            for bad_text in ("{not json", "[]", json.dumps({"tracks": "bad"}), json.dumps({"tracks": [123]})):
+                target.write_text(bad_text, encoding="utf-8")
+                with self.assertRaises(ValueError):
+                    load_animations_store(root)
 
 
 if __name__ == "__main__":

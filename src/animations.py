@@ -9,6 +9,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 import time
 from typing import Any, Mapping, Sequence
@@ -72,6 +73,7 @@ _KEYBOARD_MAX_X = 224.0
 _KEYBOARD_MAX_Y = 64.0
 _KEYBOARD_MAX_RADIUS = math.hypot(_KEYBOARD_CENTER_X, _KEYBOARD_CENTER_Y)
 _MAX_TOUCH_EVENTS = 128
+_HEX_COLOR_RE = re.compile(r"^#?(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
 
 
 def _build_led_coordinates() -> dict[int, tuple[float, float]]:
@@ -103,8 +105,8 @@ def _clamp_u8(value: float) -> int:
 
 
 def _validate_led_index(raw: Any) -> int:
-    if isinstance(raw, bool):
-        raise ValueError(f"Indice LED invalido (bool): {raw}")
+    if isinstance(raw, bool) or (isinstance(raw, float) and not math.isfinite(raw)):
+        raise ValueError(f"Indice LED invalido: {raw}")
     idx = int(raw)
     if not 0 <= idx < LED_COUNT:
         raise ValueError(f"Indice LED fuera de rango [0..{LED_COUNT - 1}]: {idx}")
@@ -112,7 +114,7 @@ def _validate_led_index(raw: Any) -> int:
 
 
 def _validate_fps(raw: Any) -> int:
-    if isinstance(raw, bool):
+    if isinstance(raw, bool) or (isinstance(raw, float) and not math.isfinite(raw)):
         raise ValueError(f"target_fps invalido: {raw}")
     fps = int(raw)
     if not 1 <= fps <= 60:
@@ -121,19 +123,26 @@ def _validate_fps(raw: Any) -> int:
 
 
 def _parse_hex_color(raw: str) -> RgbaPixel:
-    hex_str = raw.strip().lstrip("#")
+    stripped = raw.strip()
+    if not _HEX_COLOR_RE.match(stripped):
+        raise ValueError(f"Color hex invalido: {raw!r}")
+    hex_str = stripped[1:] if stripped.startswith("#") else stripped
     if len(hex_str) == 6:
         r = int(hex_str[0:2], 16)
         g = int(hex_str[2:4], 16)
         b = int(hex_str[4:6], 16)
         return RgbaPixel(r, g, b, 255)
-    if len(hex_str) == 8:
-        r = int(hex_str[0:2], 16)
-        g = int(hex_str[2:4], 16)
-        b = int(hex_str[4:6], 16)
-        a = int(hex_str[6:8], 16)
-        return RgbaPixel(r, g, b, a)
-    raise ValueError(f"Color hex invalido: {raw!r}")
+    r = int(hex_str[0:2], 16)
+    g = int(hex_str[2:4], 16)
+    b = int(hex_str[4:6], 16)
+    a = int(hex_str[6:8], 16)
+    return RgbaPixel(r, g, b, a)
+
+
+def _coerce_channel(raw: Any) -> int:
+    if isinstance(raw, bool) or (isinstance(raw, float) and not math.isfinite(raw)):
+        raise ValueError(f"Canal RGBA invalido: {raw!r}")
+    return int(raw)
 
 
 def _coerce_rgba(raw: Any, default: RgbaPixel | None = None) -> RgbaPixel:
@@ -146,17 +155,28 @@ def _coerce_rgba(raw: Any, default: RgbaPixel | None = None) -> RgbaPixel:
     if isinstance(raw, str):
         return _parse_hex_color(raw)
     if isinstance(raw, Mapping):
+        raw_a = raw.get("a")
         return RgbaPixel(
-            int(raw["r"]),
-            int(raw["g"]),
-            int(raw["b"]),
-            int(raw.get("a", 255)),
+            _coerce_channel(raw["r"]),
+            _coerce_channel(raw["g"]),
+            _coerce_channel(raw["b"]),
+            255 if raw_a is None else _coerce_channel(raw_a),
         )
     if isinstance(raw, (list, tuple)):
         if len(raw) == 3:
-            return RgbaPixel(int(raw[0]), int(raw[1]), int(raw[2]), 255)
+            return RgbaPixel(
+                _coerce_channel(raw[0]),
+                _coerce_channel(raw[1]),
+                _coerce_channel(raw[2]),
+                255,
+            )
         if len(raw) == 4:
-            return RgbaPixel(int(raw[0]), int(raw[1]), int(raw[2]), int(raw[3]))
+            return RgbaPixel(
+                _coerce_channel(raw[0]),
+                _coerce_channel(raw[1]),
+                _coerce_channel(raw[2]),
+                _coerce_channel(raw[3]),
+            )
     raise ValueError(f"Formato de color RGBA invalido: {raw!r}")
 
 
@@ -310,42 +330,81 @@ def _normalize_scope(scope: str, scope_id: str) -> tuple[str, str]:
     return norm_scope, raw_sid or defaults[norm_scope]
 
 
+def _opt_str(raw: Mapping[str, Any], key: str, default: str) -> str:
+    val = raw.get(key)
+    return default if val is None else str(val).strip().lower()
+
+
+def _opt_bool(raw: Mapping[str, Any], key: str, default: bool) -> bool:
+    val = raw.get(key)
+    return default if val is None else bool(val)
+
+
+def _require_float(raw: Any, name: str, default: float) -> float:
+    candidate = default if raw is None else raw
+    if isinstance(candidate, bool):
+        raise ValueError(f"{name} invalido (bool): {candidate}")
+    val = float(candidate)
+    if not math.isfinite(val):
+        raise ValueError(f"{name} debe ser un numero finito: {candidate}")
+    return val
+
+
 def _require_non_negative(raw: Any, name: str, default: float) -> float:
-    val = float(default if raw is None else raw)
+    val = _require_float(raw, name, default)
     if val < 0.0:
         raise ValueError(f"{name} debe ser >= 0: {val}")
     return val
 
 
 def _require_positive(raw: Any, name: str, default: float, minimum: float = 0.0) -> float:
-    val = float(default if raw is None else raw)
+    val = _require_float(raw, name, default)
     if val <= 0.0 or val < minimum:
         raise ValueError(f"{name} fuera de rango minimo ({minimum}): {val}")
     return val
 
 
-def _require_non_negative_int(raw: Any, name: str, default: int) -> int:
-    if isinstance(raw, bool):
-        raise ValueError(f"{name} invalido (bool): {raw}")
-    val = int(default if raw is None else raw)
-    if val < 0:
-        raise ValueError(f"{name} debe ser >= 0: {val}")
+def _require_unit_float(raw: Any, name: str, default: float) -> float:
+    val = _require_float(raw, name, default)
+    if not 0.0 <= val <= 1.0:
+        raise ValueError(f"{name} fuera de rango [0.0..1.0]: {val}")
     return val
 
 
+def _require_int_bounded(
+    raw: Any,
+    name: str,
+    default: int,
+    *,
+    min_val: int | None = None,
+    max_val: int | None = None,
+) -> int:
+    candidate = default if raw is None else raw
+    if isinstance(candidate, bool) or (isinstance(candidate, float) and not math.isfinite(candidate)):
+        raise ValueError(f"{name} invalido: {candidate}")
+    val = int(candidate)
+    if min_val is not None and val < min_val:
+        raise ValueError(f"{name} debe ser >= {min_val}: {val}")
+    if max_val is not None and val > max_val:
+        raise ValueError(f"{name} debe ser <= {max_val}: {val}")
+    return val
+
+
+def _require_non_negative_int(raw: Any, name: str, default: int) -> int:
+    return _require_int_bounded(raw, name, default, min_val=0)
+
+
 def _normalize_fade_params(raw: Mapping[str, Any], _target_mode: str) -> dict[str, Any]:
-    curve = str(raw.get("curve", "sine")).strip().lower()
+    curve = _opt_str(raw, "curve", "sine")
     if curve not in _VALID_CURVES:
         raise ValueError(f"curve invalida para fade_in_out: {curve}")
-    min_alpha = int(raw.get("min_alpha", 0))
-    if not 0 <= min_alpha <= 255:
-        raise ValueError(f"min_alpha fuera de rango [0..255]: {min_alpha}")
+    min_alpha = _require_int_bounded(raw.get("min_alpha"), "min_alpha", 0, min_val=0, max_val=255)
     out: dict[str, Any] = {
         "color": _rgba_to_list(_coerce_rgba(raw.get("color"), RgbaPixel(*_DEFAULT_COLOR))),
         "period_ms": _require_positive(raw.get("period_ms"), "period_ms", 1500.0, minimum=10.0),
         "curve": curve,
         "min_alpha": min_alpha,
-        "once": bool(raw.get("once", False)),
+        "once": _opt_bool(raw, "once", False),
         "fade_in_ms": _require_non_negative(raw.get("fade_in_ms"), "fade_in_ms", 300.0),
         "hold_ms": _require_non_negative(raw.get("hold_ms"), "hold_ms", 400.0),
         "fade_out_ms": _require_non_negative(raw.get("fade_out_ms"), "fade_out_ms", 400.0),
@@ -370,11 +429,16 @@ def _normalize_on_off_params(raw: Mapping[str, Any], _target_mode: str) -> dict[
 
 
 def _normalize_color_shift_params(raw: Mapping[str, Any], target_mode: str) -> dict[str, Any]:
-    submode = str(raw.get("submode", "sync_palette")).strip().lower()
+    submode = _opt_str(raw, "submode", "sync_palette")
     if submode not in _VALID_COLOR_SHIFT_SUBMODES:
         raise ValueError(f"submode invalido para color_shift: {submode}")
     default_axis = "order" if target_mode == "custom_order" else "x"
-    axis = str(raw.get("axis", raw.get("direction", default_axis))).strip().lower()
+    if raw.get("axis") is not None:
+        axis = _opt_str(raw, "axis", default_axis)
+    elif raw.get("direction") is not None:
+        axis = _opt_str(raw, "direction", default_axis)
+    else:
+        axis = default_axis
     if axis not in _VALID_SPATIAL_AXES:
         raise ValueError(f"axis invalido para color_shift: {axis}")
     raw_colors = raw.get("colors")
@@ -384,21 +448,17 @@ def _normalize_color_shift_params(raw: Mapping[str, Any], target_mode: str) -> d
         colors = [c1, c2]
     else:
         colors = _coerce_color_list(raw_colors, _DEFAULT_PALETTE)
-    sat = float(raw.get("saturation", 1.0))
-    val = float(raw.get("value", 1.0))
-    if not 0.0 <= sat <= 1.0 or not 0.0 <= val <= 1.0:
-        raise ValueError("saturation y value deben estar en [0.0..1.0].")
-    alpha = int(raw.get("alpha", 255))
-    if not 0 <= alpha <= 255:
-        raise ValueError(f"alpha fuera de rango [0..255]: {alpha}")
+    sat = _require_unit_float(raw.get("saturation"), "saturation", 1.0)
+    val = _require_unit_float(raw.get("value"), "value", 1.0)
+    alpha = _require_int_bounded(raw.get("alpha"), "alpha", 255, min_val=0, max_val=255)
     return {
         "submode": submode,
         "colors": colors,
         "period_ms": _require_positive(raw.get("period_ms"), "period_ms", 3000.0, minimum=20.0),
         "axis": axis,
         "wave_cycles": _require_positive(raw.get("wave_cycles"), "wave_cycles", 1.0),
-        "reverse": bool(raw.get("reverse", False)),
-        "spectrum": bool(raw.get("spectrum", False)),
+        "reverse": _opt_bool(raw, "reverse", False),
+        "spectrum": _opt_bool(raw, "spectrum", False),
         "saturation": sat,
         "value": val,
         "alpha": alpha,
@@ -407,13 +467,13 @@ def _normalize_color_shift_params(raw: Mapping[str, Any], target_mode: str) -> d
 
 
 def _normalize_touch_params(raw: Mapping[str, Any], _target_mode: str) -> dict[str, Any]:
-    submode = str(raw.get("submode", "key_fade")).strip().lower()
+    submode = _opt_str(raw, "submode", "key_fade")
     if submode not in _VALID_TOUCH_SUBMODES:
         raise ValueError(f"submode invalido para touch_reactive: {submode}")
-    curve = str(raw.get("curve", "linear")).strip().lower()
+    curve = _opt_str(raw, "curve", "linear")
     if curve not in _VALID_CURVES:
         raise ValueError(f"curve invalida para touch_reactive: {curve}")
-    attack = raw.get("attack_ms", raw.get("fade_in_ms"))
+    attack = raw.get("attack_ms") if raw.get("attack_ms") is not None else raw.get("fade_in_ms")
     out: dict[str, Any] = {
         "submode": submode,
         "color": _rgba_to_list(_coerce_rgba(raw.get("color"), RgbaPixel(*_DEFAULT_COLOR))),
@@ -434,12 +494,16 @@ def _normalize_touch_params(raw: Mapping[str, Any], _target_mode: str) -> dict[s
 
 
 def _normalize_volume_params(raw: Mapping[str, Any], _target_mode: str) -> dict[str, Any]:
-    submode = str(raw.get("submode", raw.get("mode", "bar_and_color_shift"))).strip().lower()
+    if raw.get("submode") is not None:
+        submode = _opt_str(raw, "submode", "bar_and_color_shift")
+    elif raw.get("mode") is not None:
+        submode = _opt_str(raw, "mode", "bar_and_color_shift")
+    else:
+        submode = "bar_and_color_shift"
     if submode not in _VALID_VOLUME_SUBMODES:
         raise ValueError(f"submode invalido para volume_meter: {submode}")
-    display_mode = str(raw.get("display_mode", "osd")).strip().lower()
-    if raw.get("osd") is False and "display_mode" not in raw:
-        display_mode = "always"
+    default_display = "always" if raw.get("osd") is False else "osd"
+    display_mode = _opt_str(raw, "display_mode", default_display)
     if display_mode not in _VALID_VOLUME_DISPLAY_MODES:
         raise ValueError(f"display_mode invalido para volume_meter: {display_mode}")
     raw_colors = raw.get("colors")
@@ -481,8 +545,9 @@ class TouchPulseEvent:
 
     def __post_init__(self) -> None:
         idx = _validate_led_index(self.led_index)
+        ts = _require_float(self.timestamp, "timestamp", 0.0)
         object.__setattr__(self, "led_index", idx)
-        object.__setattr__(self, "timestamp", float(self.timestamp))
+        object.__setattr__(self, "timestamp", ts)
         object.__setattr__(self, "pressed", bool(self.pressed))
 
 
@@ -495,10 +560,12 @@ class VolumeSample:
     last_change_mono: float = -1e9
 
     def __post_init__(self) -> None:
-        clamped = max(0.0, min(1.0, float(self.level)))
+        lvl = _require_float(self.level, "level", 0.0)
+        clamped = max(0.0, min(1.0, lvl))
+        last_mono = _require_float(self.last_change_mono, "last_change_mono", -1e9)
         object.__setattr__(self, "level", clamped)
         object.__setattr__(self, "muted", bool(self.muted))
-        object.__setattr__(self, "last_change_mono", float(self.last_change_mono))
+        object.__setattr__(self, "last_change_mono", last_mono)
 
 
 @dataclass
@@ -551,9 +618,7 @@ class AnimationTrack:
             raise ValueError(f"blend_mode invalido: {self.blend_mode}")
         self.blend_mode = blend
 
-        if isinstance(self.priority, bool):
-            raise ValueError(f"priority invalida: {self.priority}")
-        self.priority = int(self.priority)
+        self.priority = _require_int_bounded(self.priority, "priority", 10)
         self.enabled = bool(self.enabled)
 
         raw_params = dict(self.params) if self.params else {}
@@ -581,16 +646,23 @@ class AnimationTrack:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> AnimationTrack:
+        if not isinstance(raw, Mapping):
+            raise ValueError("AnimationTrack requiere un objeto JSON.")
         raw_id = raw.get("id")
         raw_name = raw.get("name")
         raw_scope = raw.get("scope")
         raw_scope_id = raw.get("scope_id")
         raw_target_mode = raw.get("target_mode")
         raw_leds = raw.get("leds")
+        if raw_leds is not None and not isinstance(raw_leds, (list, tuple)):
+            raise ValueError("`leds` debe ser una lista de indices LED.")
         raw_region = raw.get("region")
         raw_effect = raw.get("effect")
+        raw_params = raw.get("params")
+        if raw_params is not None and not isinstance(raw_params, Mapping):
+            raise ValueError("`params` debe ser un objeto JSON.")
         raw_blend = raw.get("blend_mode")
-        raw_priority = raw.get("priority")
+        raw_priority = _require_int_bounded(raw.get("priority"), "priority", 10)
         raw_enabled = raw.get("enabled")
         return cls(
             id=str(raw_id or ""),
@@ -601,9 +673,9 @@ class AnimationTrack:
             leds=list(raw_leds or []),
             region=str(raw_region or ""),
             effect=str(raw_effect or "fade_in_out"),
-            params=dict(raw.get("params") or {}),
+            params=dict(raw_params or {}),
             blend_mode=str(raw_blend or "alpha"),
-            priority=int(10 if raw_priority is None else raw_priority),
+            priority=raw_priority,
             enabled=bool(True if raw_enabled is None else raw_enabled),
         )
 
@@ -780,12 +852,11 @@ def eval_color_shift(
     frame = _blank_frame()
     axis = str(p["axis"])
     wave_cycles = float(p["wave_cycles"])
-    sign = 1.0 if p["reverse"] else -1.0
     total_count = len(leds)
     use_spectrum = bool(p["spectrum"])
     for order_pos, idx in enumerate(leds):
         offset = _spatial_phase_offset(idx, order_pos, total_count, axis)
-        local_phase = (phase + sign * offset * wave_cycles) % 1.0
+        local_phase = (phase - offset * wave_cycles) % 1.0
         frame[idx] = _sample_cycle_color(
             palette_loop,
             local_phase,
@@ -1146,6 +1217,14 @@ class AnimationEngine:
             self._touch_events = deque(kept, maxlen=_MAX_TOUCH_EVENTS)
 
     def _resolve_start_time(self, track: AnimationTrack, fallback_mono: float) -> float:
+        if self._tracks.get(track.id) is track:
+            p_key = self._track_key(track.id, False)
+            if p_key in self._start_times:
+                return self._start_times[p_key]
+        if self._ephemeral_tracks.get(track.id) is track:
+            e_key = self._track_key(track.id, True)
+            if e_key in self._start_times:
+                return self._start_times[e_key]
         p_key = self._track_key(track.id, False)
         if p_key in self._start_times:
             return self._start_times[p_key]
