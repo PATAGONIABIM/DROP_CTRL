@@ -15,10 +15,12 @@ import mimetypes
 import os
 from pathlib import Path
 import queue
+import sys
 import threading
 import time
 from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
+import webbrowser
 
 from src.compositor import (
     DEFAULT_LAYER_PRIORITIES,
@@ -43,6 +45,7 @@ from src.monitors.process_monitor import (
     query_process_exit_code_win32,
     save_process_alerts_store,
 )
+from src.monitors.usb_watcher import UsbDeviceWatcher
 from src.monitors.window_monitor import (
     ForegroundWindowInfo,
     WindowMonitor,
@@ -384,6 +387,14 @@ class BridgeState:
 
         self._last_connected: bool | None = None
         self._last_bootloader: bool | None = None
+        self._reconnect_count: int = 0
+        self._disconnect_count: int = 0
+        self._last_connected_utc: str | None = None
+        self._last_disconnected_utc: str | None = None
+        self._last_reconnect_utc: str | None = None
+        self._last_reconnect_tx_packets: int = 0
+        self._session_ram_layers: set[int] = set()
+        self._usb_watcher = UsbDeviceWatcher(self._on_usb_device_change)
         self._status_cache: dict[str, Any] = self._build_disconnected_status(False)
 
         self.append_log(
@@ -412,7 +423,35 @@ class BridgeState:
     def stop_whatsapp_monitor(self) -> None:
         self._whatsapp_monitor.stop()
 
+    def start_usb_watcher(self) -> None:
+        self._usb_watcher.start()
+
+    def stop_usb_watcher(self) -> None:
+        self._usb_watcher.stop()
+
+    def _on_usb_device_change(self, event_code: int) -> None:
+        with self._lock:
+            was_connected = self._last_connected
+            if was_connected is True:
+                # Valida si el enlace actual sigue vivo o cayo; solo fuerza drop si falla refresh.
+                st = self.refresh_status(sync_pixels=False, emit_event=True)
+                if not st.get("connected"):
+                    return
+            self.refresh_status(sync_pixels=(was_connected is not True), emit_event=True)
+
+    def _usb_summary(self) -> dict[str, Any]:
+        return {
+            "reconnect_count": self._reconnect_count,
+            "disconnect_count": self._disconnect_count,
+            "last_connected_utc": self._last_connected_utc,
+            "last_disconnected_utc": self._last_disconnected_utc,
+            "last_reconnect_utc": self._last_reconnect_utc,
+            "last_reconnect_tx_packets": self._last_reconnect_tx_packets,
+            "watcher_running": self._usb_watcher.is_running,
+        }
+
     def close(self) -> None:
+        self.stop_usb_watcher()
         self.stop_window_monitor()
         self.stop_process_monitor()
         self.stop_whatsapp_monitor()
@@ -511,6 +550,7 @@ class BridgeState:
                 "power_report": self.compositor.compose()[1].to_dict(),
             },
             "profiles": self._profiles_summary(),
+            "usb": self._usb_summary(),
             "hardware": {
                 "led_count": LED_COUNT,
                 "key_count": KEY_LED_COUNT,
@@ -526,11 +566,52 @@ class BridgeState:
             self._client = client
         return self._client
 
-    def refresh_status(self, *, sync_pixels: bool = False, emit_event: bool = False) -> dict[str, Any]:
-        """Consulta estado HID/XAP de forma segura ante desconexiones o bootloader."""
+    def _restore_ram_after_reconnect_locked(
+        self,
+        client: CtrlV2XapClient,
+        *,
+        ov_supported: bool,
+    ) -> tuple[int, bool]:
+        """Re-proyecta capas activas en RAM tras reconexion USB sin tocar EEPROM."""
+        if not ov_supported:
+            return 0, False
+
+        tx_total = 0
+        restored_l0 = False
+        composed, _ = self.compositor.compose()
+        has_lit_l0 = any(px.a > 0 for px in composed)
+        if has_lit_l0:
+            hw_l0 = client.get_all_rgb_overlay_leds(0)
+            tx_total += client.set_overlay_frame(0, composed, previous=hw_l0, auto_enable=True)
+            self._overlay_cache[0] = composed
+            self._overlay_layer_enables[0] = True
+            self._overlay_synced_layers.add(0)
+            restored_l0 = True
+
+        for lyr in sorted(self._session_ram_layers):
+            if lyr <= 0 or not self._overlay_layer_enables.get(lyr):
+                continue
+            cached = self._overlay_cache.get(lyr)
+            if not cached or not any(px.a > 0 for px in cached):
+                continue
+            hw_lyr = client.get_all_rgb_overlay_leds(lyr)
+            tx_total += client.set_overlay_frame(lyr, cached, previous=hw_lyr, auto_enable=True)
+            self._overlay_synced_layers.add(lyr)
+
+        return tx_total, restored_l0
+
+    def refresh_status(
+        self,
+        *,
+        sync_pixels: bool = False,
+        emit_event: bool = False,
+        force_reconnect_resync: bool = False,
+    ) -> dict[str, Any]:
+        """Consulta estado HID/XAP de forma segura ante desconexiones, reconexion USB o bootloader."""
         with self._lock:
             prev_connected = self._last_connected
             prev_boot = self._last_bootloader
+            just_reconnected = prev_connected is False
             try:
                 client = self._ensure_client()
                 xap_ver = client.get_xap_version()
@@ -538,6 +619,14 @@ class BridgeState:
                 sec_status = client.get_secure_status()
                 kb_caps = client.get_keyboard_capabilities()
                 ov_supported = bool(kb_caps & (1 << 5))
+
+                resync_tx = 0
+                restored_l0 = False
+                if ov_supported and (just_reconnected or force_reconnect_resync):
+                    resync_tx, restored_l0 = self._restore_ram_after_reconnect_locked(
+                        client, ov_supported=ov_supported
+                    )
+
                 ov_enabled = client.get_rgb_overlay_enabled() if ov_supported else False
                 layer_en = (
                     client.get_rgb_overlay_layer_enable(self._active_layer)
@@ -548,14 +637,15 @@ class BridgeState:
 
                 if ov_supported:
                     self._overlay_layer_enables[self._active_layer] = layer_en
-                    if sync_pixels or self._active_layer not in self._overlay_synced_layers:
-                        synced = client.get_all_rgb_overlay_leds(self._active_layer)
-                        self._overlay_cache[self._active_layer] = synced
-                        self._overlay_synced_layers.add(self._active_layer)
-                        if self._active_layer == 0 and all(
-                            px.a == 0 for px in self.compositor.get_layer_pixels("base")
-                        ):
-                            self.compositor.set_layer_pixels("base", synced, enabled=True)
+                    if not (restored_l0 and self._active_layer == 0):
+                        if sync_pixels or self._active_layer not in self._overlay_synced_layers:
+                            synced = client.get_all_rgb_overlay_leds(self._active_layer)
+                            self._overlay_cache[self._active_layer] = synced
+                            self._overlay_synced_layers.add(self._active_layer)
+                            if self._active_layer == 0 and all(
+                                px.a == 0 for px in self.compositor.get_layer_pixels("base")
+                            ):
+                                self.compositor.set_layer_pixels("base", synced, enabled=True)
 
                 iface_info = None
                 try:
@@ -575,6 +665,12 @@ class BridgeState:
                         }
                 except OSError:
                     iface_info = None
+
+                self._last_connected_utc = utc_now_iso()
+                if just_reconnected or force_reconnect_resync:
+                    self._reconnect_count += 1
+                    self._last_reconnect_utc = self._last_connected_utc
+                    self._last_reconnect_tx_packets = resync_tx
 
                 pixels = self._overlay_cache.get(self._active_layer, [])
                 est_power = round(compute_frame_power_ratio(pixels) * 100.0, 1)
@@ -609,6 +705,7 @@ class BridgeState:
                         "power_report": self.compositor.compose()[1].to_dict(),
                     },
                     "profiles": self._profiles_summary(),
+                    "usb": self._usb_summary(),
                     "hardware": {
                         "led_count": LED_COUNT,
                         "key_count": KEY_LED_COUNT,
@@ -620,7 +717,37 @@ class BridgeState:
                 self._last_connected = True
                 self._last_bootloader = False
 
-                if prev_connected is False or prev_connected is None:
+                if just_reconnected or force_reconnect_resync:
+                    self.append_log(
+                        "INFO",
+                        "HID",
+                        (
+                            f"Reconexion USB automatica #{self._reconnect_count} "
+                            f"(QMK {qmk_ver}, tramas RAM={resync_tx})"
+                        ),
+                    )
+                    self.bus.publish(
+                        "usb_reconnected",
+                        {
+                            "reconnect_count": self._reconnect_count,
+                            "tx_packets": resync_tx,
+                            "restored_ram": restored_l0,
+                            "timestamp_utc": self._last_reconnect_utc,
+                        },
+                    )
+                    if resync_tx > 0:
+                        self.bus.publish(
+                            "overlay_updated",
+                            {
+                                "layer": self._active_layer,
+                                "tx_packets": resync_tx,
+                                "overlay_enabled": ov_enabled,
+                                "layer_enable": layer_en,
+                                "pixels": [[px.r, px.g, px.b, px.a] for px in pixels],
+                            },
+                        )
+                    emit_event = True
+                elif prev_connected is None:
                     self.append_log(
                         "INFO",
                         "HID",
@@ -633,6 +760,9 @@ class BridgeState:
 
             except (XapDeviceNotFoundError, XapDisconnectedError, XapHidError, OSError) as exc:
                 self._drop_client()
+                if prev_connected is True:
+                    self._disconnect_count += 1
+                    self._last_disconnected_utc = utc_now_iso()
                 boot = False
                 try:
                     ifaces = self._all_interfaces_probe(self.config.drop_vid)
@@ -653,6 +783,23 @@ class BridgeState:
                     self.bus.publish("status", status)
                 return status
 
+    def reconnect_usb(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Reabre el canal HID XAP y resincroniza las capas activas en RAM."""
+        opts = payload or {}
+        require_device = bool(opts.get("require_device", False))
+        with self._lock:
+            self._drop_client()
+            st = self.refresh_status(
+                sync_pixels=True,
+                emit_event=True,
+                force_reconnect_resync=True,
+            )
+            if require_device and not st.get("connected"):
+                raise XapDeviceNotFoundError(
+                    "Drop CTRL v2 no detectado durante reconexion USB manual."
+                )
+            return st
+
     def get_status(self, *, force_refresh: bool = False) -> dict[str, Any]:
         with self._lock:
             if force_refresh or self._last_connected is None:
@@ -660,6 +807,7 @@ class BridgeState:
             snap = dict(self._status_cache)
             snap["timestamp_utc"] = utc_now_iso()
             snap["modules"] = self.get_modules_status()
+            snap["usb"] = self._usb_summary()
             return snap
 
     def _capture_snapshot_if_missing(self, client: CtrlV2XapClient, layer: int) -> None:
@@ -822,6 +970,7 @@ class BridgeState:
             self._brightness_mode = mode
             self._max_power_budget_pct = budget_pct
             self._overlay_cache[layer] = scaled
+            self._session_ram_layers.add(layer)
             if auto_enable:
                 self._overlay_layer_enables[layer] = True
 
@@ -886,6 +1035,7 @@ class BridgeState:
                 priority=400,
                 enabled=False,
             )
+            self._session_ram_layers.clear()
             self.compositor.set_layer_pixels("base", self._overlay_cache[0], enabled=True)
             status = self.refresh_status(sync_pixels=False, emit_event=True)
             pixels = self._overlay_cache.get(
@@ -1253,6 +1403,10 @@ class BridgeState:
                 client.set_rgb_overlay_enabled(True)
             client.set_rgb_overlay_layer_enable(layer, enable)
             self._overlay_layer_enables[layer] = enable
+            if enable:
+                self._session_ram_layers.add(layer)
+            else:
+                self._session_ram_layers.discard(layer)
             self.refresh_status(sync_pixels=False, emit_event=True)
             layers_data = self._publish_layers_update(scan_keymap=False)
             overlay = self.get_overlay_payload(self._active_layer)
@@ -1318,6 +1472,7 @@ class BridgeState:
             if disable:
                 client.set_rgb_overlay_layer_enable(layer, False)
                 self._overlay_layer_enables[layer] = False
+                self._session_ram_layers.discard(layer)
             self.refresh_status(sync_pixels=False, emit_event=True)
             overlay = self.get_overlay_payload(self._active_layer)
             self.bus.publish("overlay_updated", overlay)
@@ -2570,9 +2725,17 @@ class CtrlBridgeServer(ThreadingHTTPServer):
             target=self._poll_loop, name="ctrl-hid-poller", daemon=True
         )
         self._poller_thread.start()
+        self.state.start_usb_watcher()
         self.state.start_window_monitor()
         self.state.start_process_monitor()
         self.state.start_whatsapp_monitor()
+
+    def request_shutdown(self) -> None:
+        self._stop_event.set()
+        try:
+            self.shutdown()
+        except Exception:
+            pass
 
     def _poll_loop(self) -> None:
         self.state.refresh_status(sync_pixels=True, emit_event=False)
@@ -2929,6 +3092,23 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.OK, result)
                 return
 
+            if route == "/api/reconnect":
+                result = self.server.state.reconnect_usb(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/shutdown":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"shutting_down": True, "timestamp_utc": utc_now_iso()},
+                )
+                threading.Thread(
+                    target=self.server.request_shutdown,
+                    name="ctrl-shutdown-worker",
+                    daemon=True,
+                ).start()
+                return
+
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Endpoint POST desconocido: {route}"})
         except (XapDeviceNotFoundError, XapDisconnectedError) as exc:
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
@@ -2936,28 +3116,132 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
 
 
+def _configure_stdio_streams(log_file: str | None) -> Any:
+    """Redirige stdout/stderr para ejecutarse sin consola (pythonw.exe) o hacia archivo de log."""
+    handle = None
+    if log_file:
+        target = Path(log_file).expanduser().resolve()
+        target.parent.mkdir(parents=True, exist_ok=True)
+        handle = target.open("a", encoding="utf-8", buffering=1)
+        sys.stdout = handle
+        sys.stderr = handle
+        return handle
+    if sys.stdout is None or sys.stderr is None:
+        handle = open(os.devnull, "w", encoding="utf-8")
+        if sys.stdout is None:
+            sys.stdout = handle
+        if sys.stderr is None:
+            sys.stderr = handle
+    return handle
+
+
+def _is_bridge_already_running(host: str, port: int) -> bool:
+    from urllib.request import urlopen
+
+    try:
+        with urlopen(f"http://{host}:{port}/api/health", timeout=1.2) as res:
+            return res.status == 200
+    except OSError:
+        return False
+
+
 def run_server(
     *,
     host: str | None = None,
     port: int | None = None,
     poll_interval_s: float = 2.0,
+    tray: bool = False,
+    open_browser: bool = False,
+    quiet: bool = False,
+    log_file: str | None = None,
 ) -> None:
-    cfg = load_config()
-    bind_host = host or cfg.host
-    bind_port = port if port is not None else cfg.port
-    if bind_host not in ("127.0.0.1", "localhost", "::1"):
-        print(f"[ADVERTENCIA] Host no loopback configurado ({bind_host}); se recomienda 127.0.0.1.")
+    log_handle = _configure_stdio_streams(log_file)
+    tray_app = None
+    bus_sub_id: int | None = None
+    server: CtrlBridgeServer | None = None
+    state: BridgeState | None = None
 
-    state = BridgeState(config=cfg)
-    server = CtrlBridgeServer(state, host=bind_host, port=bind_port, poll_interval_s=poll_interval_s)
-    server.start_background_poller()
-    print(f"[CTRL-STUDIO] Puente HTTP/SSE activo en http://{bind_host}:{server.server_port}/")
     try:
-        server.serve_forever(poll_interval=0.25)
-    except KeyboardInterrupt:
-        print("\n[CTRL-STUDIO] Cerrando servidor de forma segura...")
+        cfg = load_config()
+        bind_host = host or cfg.host
+        bind_port = port if port is not None else cfg.port
+        if not quiet and bind_host not in ("127.0.0.1", "localhost", "::1"):
+            print(f"[ADVERTENCIA] Host no loopback configurado ({bind_host}); se recomienda 127.0.0.1.")
+
+        state = BridgeState(config=cfg)
+        try:
+            server = CtrlBridgeServer(
+                state,
+                host=bind_host,
+                port=bind_port,
+                poll_interval_s=poll_interval_s,
+            )
+        except OSError:
+            state.close()
+            if bind_port > 0 and _is_bridge_already_running(bind_host, bind_port):
+                url = f"http://{bind_host}:{bind_port}/"
+                if not quiet:
+                    print(f"[CTRL-STUDIO] Instancia ya activa en {url}")
+                if open_browser:
+                    webbrowser.open(url)
+                return
+            raise
+
+        server.start_background_poller()
+        url = f"http://{bind_host}:{server.server_port}/"
+
+        if tray:
+            from src.tray import Win32TrayIcon
+
+            if Win32TrayIcon.is_supported():
+                tray_app = Win32TrayIcon(
+                    base_url=url,
+                    status_getter=lambda: state.get_status(force_refresh=False),
+                    on_reconnect=lambda: state.reconnect_usb(),
+                    on_stop_overlay=lambda: state.stop_overlay({}),
+                    on_exit=server.request_shutdown,
+                )
+                bus_sub_id, bus_q = state.bus.subscribe()
+
+                def _tray_sync_loop() -> None:
+                    while server is not None and not server._stop_event.is_set():
+                        try:
+                            env = bus_q.get(timeout=0.5)
+                            if env.get("event") in {"status", "usb_reconnected", "overlay_updated"}:
+                                tray_app.notify_status_changed(state.get_status(force_refresh=False))
+                        except queue.Empty:
+                            continue
+                        except Exception:
+                            break
+
+                threading.Thread(
+                    target=_tray_sync_loop,
+                    name="ctrl-tray-sync",
+                    daemon=True,
+                ).start()
+                tray_app.start()
+
+        if not quiet:
+            print(f"[CTRL-STUDIO] Puente HTTP/SSE activo en {url}")
+        if open_browser:
+            webbrowser.open(url)
+        try:
+            server.serve_forever(poll_interval=0.25)
+        except KeyboardInterrupt:
+            if not quiet:
+                print("\n[CTRL-STUDIO] Cerrando servidor de forma segura...")
     finally:
-        server.server_close()
+        if tray_app is not None:
+            tray_app.stop()
+        if state is not None and bus_sub_id is not None:
+            state.bus.unsubscribe(bus_sub_id)
+        if server is not None:
+            server.server_close()
+        if log_handle is not None:
+            try:
+                log_handle.close()
+            except OSError:
+                pass
 
 
 def main() -> int:
@@ -2965,8 +3249,20 @@ def main() -> int:
     parser.add_argument("--host", default=None, help="Host loopback de escucha (default: .env o 127.0.0.1)")
     parser.add_argument("--port", type=int, default=None, help="Puerto TCP local (default: .env o 18432)")
     parser.add_argument("--poll", type=float, default=2.0, help="Segundos entre sondeos USB (0 desactiva)")
+    parser.add_argument("--tray", action="store_true", help="Mostrar icono en la bandeja del sistema Windows")
+    parser.add_argument("--open-browser", action="store_true", help="Abrir el Hub en el navegador al iniciar")
+    parser.add_argument("--quiet", action="store_true", help="Reducir salida por consola")
+    parser.add_argument("--log-file", default=None, help="Ruta de archivo para stdout/stderr (recomendado con pythonw)")
     args = parser.parse_args()
-    run_server(host=args.host, port=args.port, poll_interval_s=args.poll)
+    run_server(
+        host=args.host,
+        port=args.port,
+        poll_interval_s=args.poll,
+        tray=args.tray,
+        open_browser=args.open_browser,
+        quiet=args.quiet,
+        log_file=args.log_file,
+    )
     return 0
 
 

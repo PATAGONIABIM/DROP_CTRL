@@ -293,6 +293,10 @@
       const data = parseData(ev);
       if (data && handlers.onWhatsappNotification) handlers.onWhatsappNotification(data);
     });
+    source.addEventListener("usb_reconnected", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onUsbReconnected) handlers.onUsbReconnected(data);
+    });
     source.addEventListener("log", (ev) => {
       const data = parseData(ev);
       if (data && handlers.onLog) handlers.onLog(data);
@@ -323,6 +327,7 @@
       btnApply: document.getElementById("btnApply"),
       btnStop: document.getElementById("btnStop"),
       btnRefresh: document.getElementById("btnRefresh"),
+      btnReconnectUsb: document.getElementById("btnReconnectUsb"),
       actionNotice: document.getElementById("actionNotice"),
       inspectorLed: document.getElementById("inspectorLed"),
       inspectorKey: document.getElementById("inspectorKey"),
@@ -406,17 +411,19 @@
         els.statFw.textContent = status.connected && status.qmk ? `QMK ${status.qmk.version}` : "OFFLINE";
       }
       if (els.statFwSub) {
+        const usb = status.usb || {};
+        const recSuffix = usb.reconnect_count > 0 ? ` | Rec USB: ${usb.reconnect_count}` : "";
         if (status.connected && status.xap && status.keyboard) {
           const ovTxt = status.keyboard.rgb_overlay_supported
             ? status.keyboard.active_layer_overlay_enabled
               ? "Overlay ACTIVO"
               : "Overlay listo"
             : "Sin RGBOverlay";
-          els.statFwSub.textContent = `XAP ${status.xap.version} | ${ovTxt}`;
+          els.statFwSub.textContent = `XAP ${status.xap.version} | ${ovTxt}${recSuffix}`;
         } else if (status.bootloader_present) {
-          els.statFwSub.textContent = "TinyUF2 montado (PID 0x0008)";
+          els.statFwSub.textContent = `TinyUF2 montado (PID 0x0008)${recSuffix}`;
         } else {
-          els.statFwSub.textContent = "Conectar teclado Drop CTRL v2";
+          els.statFwSub.textContent = `Conectar teclado Drop CTRL v2${recSuffix}`;
         }
       }
 
@@ -503,8 +510,26 @@
       }
     }
 
+    async function reconnectUsb() {
+      if (els.actionNotice) els.actionNotice.textContent = "[RECONECTANDO USB HID...]";
+      try {
+        const res = await apiFetch("/api/reconnect", { method: "POST", body: {} }, "reconnect");
+        applyStatus(res);
+        await loadBase();
+        if (els.actionNotice) {
+          els.actionNotice.textContent = res.connected
+            ? `[USB RECONECTADO] #${(res.usb && res.usb.reconnect_count) || 1} (${(res.usb && res.usb.last_reconnect_tx_packets) || 0} tramas RAM)`
+            : `[SIN HARDWARE] ${res.status_badge || "[DESCONECTADO]"}`;
+        }
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+      }
+    }
+
     if (els.btnStop) els.btnStop.addEventListener("click", stopOverlay);
     if (els.btnRefresh) els.btnRefresh.addEventListener("click", loadBase);
+    if (els.btnReconnectUsb) els.btnReconnectUsb.addEventListener("click", reconnectUsb);
 
     connectEvents({
       onConnectionChange: (ok) => {
@@ -560,10 +585,16 @@
       onWhatsappNotification: (data) => {
         if (cb.onWhatsappNotification) cb.onWhatsappNotification(data);
       },
+      onUsbReconnected: (data) => {
+        if (els.actionNotice && data) {
+          els.actionNotice.textContent = `[USB RECONECTADO] #${data.reconnect_count || 1} (${data.tx_packets || 0} tramas RAM restauradas)`;
+        }
+        if (cb.onUsbReconnected) cb.onUsbReconnected(data);
+      },
       onLog: (entry) => prependLog(els.logBody, entry, 120),
     });
 
-    return { shared, showBanner, updateInspector, loadBase, stopOverlay };
+    return { shared, showBanner, updateInspector, loadBase, stopOverlay, reconnectUsb };
   }
 
   function initHubPage() {
