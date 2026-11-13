@@ -56,110 +56,112 @@
       </div>
     </section>
 
-    <section class="card" aria-labelledby="kbdCardTitle">
-      <div class="card-head">
-        <h2 id="kbdCardTitle" class="card-title">MAPA VIVO EN RAM (119 LEDs · CAPA 0)</h2>
-        <button id="btnRefresh" type="button" class="btn">ACTUALIZAR</button>
-      </div>
-      <div class="card-body">
-        <div class="toolbar">
-          <div class="field">
-            <label for="presetSelect">MODO DE PRUEBA RAM</label>
-            <select id="presetSelect" class="select">
-              <option value="diagnostic">PATRON DIAGNOSTICO (ESC BOOST + WASD + PERIMETRO)</option>
-              <option value="zone">PINTAR ZONA Y COLOR</option>
-              <option value="clear">LIMPIAR OVERLAY (TRANSPARENTE)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="zoneSelect">ZONA OBJETIVO</label>
-            <select id="zoneSelect" class="select">
-              <option value="all">TODOS (119 LEDs)</option>
-              <option value="keys">TECLAS (0..86)</option>
-              <option value="underglow">PERIMETRO UNDERGLOW (87..118)</option>
-              <option value="f_row">FILA F1..F12</option>
-              <option value="wasd">BLOQUE WASD</option>
-              <option value="arrows">FLECHAS</option>
-              <option value="indicators">INDICADORES SCRLK / CAPS</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="colorPicker">COLOR RGB</label>
-            <div class="swatch-wrap">
-              <input id="colorPicker" class="swatch" type="color" value="#00dcff" aria-label="Selector de color RGB">
+    <div class="workspace-grid">
+      <section class="card" aria-labelledby="kbdCardTitle">
+        <div class="card-head">
+          <h2 id="kbdCardTitle" class="card-title">MAPA VIVO EN RAM (119 LEDs · CAPA 0)</h2>
+          <button id="btnRefresh" type="button" class="btn">ACTUALIZAR</button>
+        </div>
+        <div class="card-body">
+          <div class="toolbar">
+            <div class="field">
+              <label for="presetSelect">MODO DE PRUEBA RAM</label>
+              <select id="presetSelect" class="select">
+                <option value="diagnostic">PATRON DIAGNOSTICO (ESC BOOST + WASD + PERIMETRO)</option>
+                <option value="zone">PINTAR ZONA Y COLOR</option>
+                <option value="clear">LIMPIAR OVERLAY (TRANSPARENTE)</option>
+              </select>
             </div>
+            <div class="field">
+              <label for="zoneSelect">ZONA OBJETIVO</label>
+              <select id="zoneSelect" class="select">
+                <option value="all">TODOS (119 LEDs)</option>
+                <option value="keys">TECLAS (0..86)</option>
+                <option value="underglow">PERIMETRO UNDERGLOW (87..118)</option>
+                <option value="f_row">FILA F1..F12</option>
+                <option value="wasd">BLOQUE WASD</option>
+                <option value="arrows">FLECHAS</option>
+                <option value="indicators">INDICADORES SCRLK / CAPS</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="colorPicker">COLOR RGB</label>
+              <div class="swatch-wrap">
+                <input id="colorPicker" class="swatch" type="color" value="#00dcff" aria-label="Selector de color RGB">
+              </div>
+            </div>
+            <div class="field">
+              <label for="brightnessSelect">MODO BRILLO</label>
+              <select id="brightnessSelect" class="select">
+                <option value="ESTANDAR">ESTANDAR (MAX 191)</option>
+                <option value="BOOST">BOOST LINEAL (MAX 255 PWM)</option>
+              </select>
+            </div>
+            <button id="btnApply" type="button" class="btn btn-primary" disabled>APLICAR EN RAM</button>
+            <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
+            <span id="actionNotice" class="action-note" aria-live="polite">Listo (solo RAM, 0 escrituras EEPROM)</span>
           </div>
-          <div class="field">
-            <label for="brightnessSelect">MODO BRILLO</label>
-            <select id="brightnessSelect" class="select">
-              <option value="ESTANDAR">ESTANDAR (MAX 191)</option>
-              <option value="BOOST">BOOST LINEAL (MAX 255 PWM)</option>
-            </select>
+
+          <div class="kbd-stage">
+            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Matriz de 119 LEDs Drop CTRL v2"></div>
           </div>
-          <button id="btnApply" type="button" class="btn btn-primary" disabled>APLICAR EN RAM</button>
-          <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
-          <span id="actionNotice" class="action-note" aria-live="polite">Listo (solo RAM, 0 escrituras EEPROM)</span>
-        </div>
 
-        <div class="kbd-stage">
-          <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Matriz de 119 LEDs Drop CTRL v2"></div>
+          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
+            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
+            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
+            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
+            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
+          </div>
         </div>
+      </section>
 
-        <div class="led-inspector" aria-label="Inspector del LED seleccionado">
-          <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
-          <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
-          <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
-          <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
-        </div>
+      <div class="side-stack">
+        <section class="card" aria-labelledby="modulesCardTitle">
+          <div class="card-head">
+            <h2 id="modulesCardTitle" class="card-title">DIRECTORIO DE MODULOS</h2>
+          </div>
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>MODULO</th>
+                  <th>ETAPA</th>
+                  <th>ESTADO</th>
+                  <th>ACCESO</th>
+                </tr>
+              </thead>
+              <tbody id="modulesBody">
+                <tr>
+                  <td colspan="4" class="muted">Cargando directorio desde /api/status...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="logsCardTitle">
+          <div class="card-head">
+            <h2 id="logsCardTitle" class="card-title">REGISTRO EN VIVO (SSE / HID)</h2>
+          </div>
+          <div class="table-container log-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>NIVEL</th>
+                  <th>ORIGEN</th>
+                  <th>MENSAJE</th>
+                </tr>
+              </thead>
+              <tbody id="logBody">
+                <tr>
+                  <td colspan="4" class="muted">Esperando eventos SSE...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
       </div>
-    </section>
-
-    <div class="split-grid">
-      <section class="card" aria-labelledby="modulesCardTitle">
-        <div class="card-head">
-          <h2 id="modulesCardTitle" class="card-title">DIRECTORIO DE MODULOS</h2>
-        </div>
-        <div class="table-container">
-          <table>
-            <thead>
-              <tr>
-                <th>MODULO</th>
-                <th>ETAPA</th>
-                <th>ESTADO</th>
-                <th>ACCESO</th>
-              </tr>
-            </thead>
-            <tbody id="modulesBody">
-              <tr>
-                <td colspan="4" class="muted">Cargando directorio desde /api/status...</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-
-      <section class="card" aria-labelledby="logsCardTitle">
-        <div class="card-head">
-          <h2 id="logsCardTitle" class="card-title">REGISTRO EN VIVO (SSE / HID)</h2>
-        </div>
-        <div class="table-container log-scroll">
-          <table>
-            <thead>
-              <tr>
-                <th>UTC</th>
-                <th>NIVEL</th>
-                <th>ORIGEN</th>
-                <th>MENSAJE</th>
-              </tr>
-            </thead>
-            <tbody id="logBody">
-              <tr>
-                <td colspan="4" class="muted">Esperando eventos SSE...</td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
     </div>
   </div>
 

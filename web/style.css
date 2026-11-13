@@ -23,10 +23,12 @@ html,
 body {
   margin: 0;
   padding: 0;
+  width: 100%;
+  min-height: 100%;
   background-color: var(--bg);
   color: var(--ink);
   font-family: var(--font-sans);
-  font-size: 14px;
+  font-size: clamp(13px, 0.85vw, 18px);
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
@@ -53,9 +55,10 @@ select {
 }
 
 .container {
-  max-width: 1320px;
-  margin: 0 auto;
-  padding: 20px 24px 48px;
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  padding: clamp(14px, 1.3vw, 32px) clamp(14px, 1.8vw, 44px) clamp(24px, 2.2vw, 48px);
 }
 
 /* Cabecera y navegacion editorial */
@@ -64,9 +67,9 @@ select {
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: 16px;
-  padding-bottom: 16px;
-  margin-bottom: 20px;
+  gap: clamp(12px, 1.2vw, 24px);
+  padding-bottom: clamp(12px, 1vw, 20px);
+  margin-bottom: clamp(14px, 1.2vw, 24px);
   border-bottom: 2px solid var(--border-strong);
 }
 
@@ -78,7 +81,7 @@ select {
 
 .brand-kicker {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: clamp(11px, 0.72vw, 14px);
   font-weight: 500;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -87,7 +90,7 @@ select {
 
 .brand-title {
   margin: 0;
-  font-size: 24px;
+  font-size: clamp(20px, 1.6vw, 34px);
   font-weight: 700;
   letter-spacing: -0.02em;
   text-transform: uppercase;
@@ -103,20 +106,20 @@ select {
 .nav-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin-bottom: 20px;
+  gap: clamp(6px, 0.5vw, 10px);
+  margin-bottom: clamp(14px, 1.2vw, 22px);
   border-bottom: 1px solid var(--border);
-  padding-bottom: 12px;
+  padding-bottom: clamp(10px, 0.8vw, 16px);
 }
 
 .nav-link {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 6px 12px;
+  padding: clamp(6px, 0.45vw, 9px) clamp(10px, 0.9vw, 18px);
   border: 1px solid var(--border);
   background-color: var(--bg);
-  font-size: 12px;
+  font-size: clamp(11px, 0.75vw, 14px);
   font-weight: 600;
   letter-spacing: 0.05em;
   text-transform: uppercase;
@@ -161,12 +164,12 @@ select {
 .badge-status {
   display: inline-flex;
   align-items: center;
-  padding: 4px 10px;
+  padding: clamp(4px, 0.35vw, 6px) clamp(10px, 0.8vw, 14px);
   border: 1px solid var(--border-strong);
   background-color: var(--bg);
   color: var(--ink);
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: clamp(11px, 0.7vw, 13px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -188,19 +191,19 @@ select {
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
-  margin-bottom: 20px;
+  gap: clamp(10px, 1vw, 20px);
+  margin-bottom: clamp(14px, 1.3vw, 24px);
 }
 
 .stat-card {
   background-color: var(--surface);
   border: 1px solid var(--border);
-  padding: 14px 16px;
+  padding: clamp(12px, 1vw, 22px) clamp(14px, 1.2vw, 24px);
   border-radius: 1px;
 }
 
 .stat-label {
-  font-size: 11px;
+  font-size: clamp(10px, 0.7vw, 13px);
   font-weight: 600;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -210,7 +213,7 @@ select {
 
 .stat-val {
   font-family: var(--font-mono);
-  font-size: 22px;
+  font-size: clamp(20px, 1.45vw, 32px);
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.15;
@@ -219,7 +222,7 @@ select {
 .stat-sub {
   margin-top: 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: clamp(11px, 0.7vw, 14px);
   color: var(--muted);
 }
 
@@ -227,8 +230,13 @@ select {
 .card {
   background-color: var(--bg);
   border: 1px solid var(--border);
-  margin-bottom: 20px;
+  margin-bottom: clamp(14px, 1.2vw, 22px);
   border-radius: 1px;
+}
+
+.workspace-grid .card:last-child,
+.side-stack .card:last-child {
+  margin-bottom: 0;
 }
 
 .card-head {
@@ -237,21 +245,21 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 16px;
+  padding: clamp(10px, 0.8vw, 16px) clamp(14px, 1.1vw, 22px);
   background-color: var(--surface);
   border-bottom: 1px solid var(--border);
 }
 
 .card-title {
   margin: 0;
-  font-size: 13px;
+  font-size: clamp(12px, 0.85vw, 16px);
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
 }
 
 .card-body {
-  padding: 16px;
+  padding: clamp(14px, 1.2vw, 24px);
 }
 
 /* Controles de formulario y botones */
@@ -259,8 +267,8 @@ select {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-end;
-  gap: 12px;
-  margin-bottom: 16px;
+  gap: clamp(10px, 0.9vw, 16px);
+  margin-bottom: clamp(14px, 1vw, 20px);
 }
 
 .field {
@@ -270,7 +278,7 @@ select {
 }
 
 .field label {
-  font-size: 11px;
+  font-size: clamp(10px, 0.68vw, 13px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -279,12 +287,12 @@ select {
 
 .input,
 .select {
-  height: 34px;
-  padding: 0 10px;
+  height: clamp(34px, 2.1vw, 44px);
+  padding: 0 clamp(10px, 0.8vw, 16px);
   border: 1px solid var(--border-strong);
   background-color: var(--bg);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: clamp(12px, 0.78vw, 15px);
   border-radius: 1px;
 }
 
@@ -292,7 +300,7 @@ select {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: clamp(34px, 2.1vw, 44px);
   padding: 0 8px;
   border: 1px solid var(--border-strong);
   background-color: var(--bg);
@@ -301,8 +309,8 @@ select {
 
 /* Excepcion normativa: swatch selector de color RGB */
 .swatch {
-  width: 22px;
-  height: 22px;
+  width: clamp(22px, 1.4vw, 30px);
+  height: clamp(22px, 1.4vw, 30px);
   padding: 0;
   border: 1px solid var(--border-strong);
   background: transparent;
@@ -314,12 +322,12 @@ select {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 34px;
-  padding: 0 14px;
+  height: clamp(34px, 2.1vw, 44px);
+  padding: 0 clamp(12px, 1vw, 22px);
   border: 1px solid var(--border-strong);
   background-color: var(--bg);
   color: var(--ink);
-  font-size: 12px;
+  font-size: clamp(11px, 0.76vw, 15px);
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -349,7 +357,7 @@ select {
 .action-note {
   margin-left: auto;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: clamp(11px, 0.72vw, 14px);
   color: var(--muted);
 }
 
@@ -357,20 +365,21 @@ select {
 .kbd-stage {
   border: 1px solid var(--border-strong);
   background-color: var(--surface);
-  padding: 16px;
+  padding: clamp(12px, 1.1vw, 24px);
   overflow-x: auto;
 }
 
 .kbd-grid {
   position: relative;
   width: 100%;
-  min-width: 720px;
+  min-width: 640px;
   aspect-ratio: 20.5 / 8.5;
+  container-type: inline-size;
   background-color: var(--surface-alt);
   border: 1px solid var(--border);
 }
 
-/* Excepcion normativa: celdas RGB del teclado */
+/* Excepcion normativa: celdas RGB del teclado con tipografia fluida al ancho del lienzo */
 .led-cell {
   position: absolute;
   display: flex;
@@ -381,7 +390,7 @@ select {
   background-color: var(--led-bg, #ffffff);
   color: var(--led-fg, #111111);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: clamp(9px, 0.92cqi, 22px);
   font-weight: 600;
   letter-spacing: -0.02em;
   cursor: pointer;
@@ -393,7 +402,7 @@ select {
 }
 
 .led-cell.is-underglow {
-  font-size: 8px;
+  font-size: clamp(7px, 0.68cqi, 15px);
   letter-spacing: 0;
   border-color: var(--muted);
 }
@@ -408,12 +417,12 @@ select {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 8px;
-  margin-top: 12px;
-  padding: 10px 12px;
+  margin-top: clamp(10px, 0.9vw, 18px);
+  padding: clamp(10px, 0.8vw, 16px) clamp(12px, 1vw, 18px);
   background-color: var(--surface);
   border: 1px solid var(--border);
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: clamp(11px, 0.76vw, 15px);
 }
 
 /* Tablas tecnicas editoriales */
@@ -425,19 +434,19 @@ select {
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 13px;
+  font-size: clamp(12px, 0.8vw, 16px);
 }
 
 th,
 td {
   text-align: left;
-  padding: 9px 12px;
+  padding: clamp(8px, 0.65vw, 14px) clamp(10px, 0.9vw, 18px);
   border-bottom: 1px solid var(--border);
   vertical-align: top;
 }
 
 th {
-  font-size: 11px;
+  font-size: clamp(10px, 0.68vw, 13px);
   font-weight: 700;
   letter-spacing: 0.07em;
   text-transform: uppercase;
@@ -451,24 +460,42 @@ tbody tr:hover {
 }
 
 .log-scroll {
-  max-height: 280px;
+  max-height: clamp(280px, 34vh, 620px);
   overflow-y: auto;
 }
 
-/* Distribucion de dos columnas debajo del mapa en pantallas amplias */
+/* Distribucion adaptable para todas las resoluciones (laptop -> QHD -> 4K) */
+.workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: clamp(14px, 1.3vw, 26px);
+  align-items: start;
+}
+
+.side-stack,
 .split-grid {
   display: grid;
-  grid-template-columns: 1.25fr 1fr;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  gap: clamp(14px, 1.3vw, 26px);
   align-items: start;
+}
+
+@media (min-width: 1600px) {
+  .workspace-grid {
+    grid-template-columns: minmax(0, 1.68fr) minmax(400px, 1fr);
+  }
+  .side-stack {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 1020px) {
   .stats-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .side-stack,
   .split-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .led-inspector {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -477,13 +504,13 @@ tbody tr:hover {
 
 @media (max-width: 600px) {
   .container {
-    padding: 14px;
+    padding: 12px;
   }
   .stats-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   .led-inspector {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

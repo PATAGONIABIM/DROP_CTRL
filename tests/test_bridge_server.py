@@ -100,6 +100,10 @@ class TestBridgeServer(unittest.TestCase):
         with urlopen(f"http://127.0.0.1:{self.port}/style.css", timeout=3.0) as res:
             self.assertEqual(res.status, 200)
             self.assertIn("text/css", res.headers["Content-Type"])
+            css = res.read().decode("utf-8")
+            self.assertIn("max-width: none", css)
+            self.assertIn("cqi", css)
+            self.assertIn("@media (min-width: 1600px)", css)
 
         with urlopen(f"http://127.0.0.1:{self.port}/core.js", timeout=3.0) as res:
             self.assertEqual(res.status, 200)

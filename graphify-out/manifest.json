@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794581781.9524822,
-    "seen": 1794581799.0472407,
-    "ast_hash": "034784f71c2fadf4619958f6d5a10363",
+    "mtime": 1794581923.5833352,
+    "seen": 1794581940.8370712,
+    "ast_hash": "0104aec61549512b9a88ea02976e31a8",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
@@ -60,9 +60,9 @@
     "semantic_hash": ""
   },
   "scripts/smoke_test_etapa1.py": {
-    "mtime": 1794581359.7854023,
-    "seen": 1794581799.0472407,
-    "ast_hash": "20efaf67dadc068c4ccdac7bb6887a27",
+    "mtime": 1794581834.5388556,
+    "seen": 1794581940.8370712,
+    "ast_hash": "588e3ae185210df50bea54f82030d8ca",
     "semantic_hash": ""
   },
   "src/xap_hid.py": {
@@ -90,9 +90,9 @@
     "semantic_hash": ""
   },
   "tests/test_bridge_server.py": {
-    "mtime": 1794581775.612878,
-    "seen": 1794581799.0472407,
-    "ast_hash": "963ecfdd5b1031c77025bf269dfd7bd9",
+    "mtime": 1794581912.3419461,
+    "seen": 1794581940.8370712,
+    "ast_hash": "4781bfedfb0dac93845714435eea2d25",
     "semantic_hash": ""
   },
   "web/core.js": {
@@ -102,9 +102,9 @@
     "semantic_hash": ""
   },
   "web/index.html": {
-    "mtime": 1794581710.8854027,
-    "seen": 1794581799.0472407,
-    "ast_hash": "fab950044354e9649d7622bb2bbc9fa0",
+    "mtime": 1794581897.3968337,
+    "seen": 1794581940.8370712,
+    "ast_hash": "fc73cafd827b7636e1fa2db76be35d3a",
     "semantic_hash": ""
   }
 }

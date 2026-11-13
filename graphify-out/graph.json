@@ -66,7 +66,7 @@
       "file_type": "code",
       "norm_label": "testbridgesecurityanddisconnectedstate",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L213"
+      "source_location": "L217"
     },
     {
       "id": "tests_test_bridge_server_testbridgeserver",
@@ -823,7 +823,7 @@
       "file_type": "code",
       "norm_label": ".test_token_required_and_disconnected_returns_503()",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L214"
+      "source_location": "L218"
     },
     {
       "id": "tests_test_bridge_server_testbridgeserver_get_json",
@@ -883,7 +883,7 @@
       "file_type": "code",
       "norm_label": ".test_sse_stream_delivers_hello_and_overlay_update()",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L181"
+      "source_location": "L185"
     },
     {
       "id": "tests_test_bridge_server_testbridgeserver_test_static_hub_css_js_and_path_traversal_guard",
@@ -907,7 +907,7 @@
       "file_type": "code",
       "norm_label": ".test_status_layout_and_overlay_apply_stop_ram_only()",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L115"
+      "source_location": "L119"
     },
     {
       "id": "src_bridge_server_bridgerequesthandler_do_get",
@@ -6042,7 +6042,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L218",
+      "source_location": "L222",
       "weight": 1.0
     },
     {
@@ -6054,7 +6054,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L223",
+      "source_location": "L227",
       "weight": 1.0
     },
     {
@@ -6114,7 +6114,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L195",
+      "source_location": "L199",
       "weight": 1.0
     },
     {
@@ -6126,7 +6126,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L116",
+      "source_location": "L120",
       "weight": 1.0
     },
     {
@@ -6138,7 +6138,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L148",
+      "source_location": "L152",
       "weight": 1.0
     },
     {
@@ -9167,7 +9167,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L213",
+      "source_location": "L217",
       "weight": 1.0
     },
     {
@@ -10498,7 +10498,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L214",
+      "source_location": "L218",
       "weight": 1.0
     },
     {
@@ -10509,7 +10509,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L115",
+      "source_location": "L119",
       "weight": 1.0
     },
     {
@@ -10520,7 +10520,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L181",
+      "source_location": "L185",
       "weight": 1.0
     },
     {
@@ -11637,7 +11637,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.95,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L215",
+      "source_location": "L219",
       "weight": 0.8
     },
     {
@@ -11648,7 +11648,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.95,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L216",
+      "source_location": "L220",
       "weight": 0.8
     },
     {
@@ -11659,7 +11659,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.95,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L218",
+      "source_location": "L222",
       "weight": 0.8
     },
     {
@@ -11670,7 +11670,7 @@
       "confidence": "INFERRED",
       "confidence_score": 0.95,
       "source_file": "tests/test_bridge_server.py",
-      "source_location": "L223",
+      "source_location": "L227",
       "weight": 0.8
     },
     {
@@ -11906,5 +11906,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "13f97bd03243240561d7725afa8098660946f9de"
+  "built_at_commit": "13fc0741252ed2c94084adcfae60a471822ff8e1"
 }
