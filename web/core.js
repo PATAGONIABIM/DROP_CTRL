@@ -273,6 +273,18 @@
       const data = parseData(ev);
       if (data && handlers.onLayersUpdated) handlers.onLayersUpdated(data);
     });
+    source.addEventListener("alert_triggered", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onAlertTriggered) handlers.onAlertTriggered(data);
+    });
+    source.addEventListener("alert_cleared", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onAlertCleared) handlers.onAlertCleared(data);
+    });
+    source.addEventListener("alerts_updated", (ev) => {
+      const data = parseData(ev);
+      if (data && handlers.onAlertsUpdated) handlers.onAlertsUpdated(data);
+    });
     source.addEventListener("log", (ev) => {
       const data = parseData(ev);
       if (data && handlers.onLog) handlers.onLog(data);
@@ -524,6 +536,15 @@
       },
       onProfilesUpdated: (data) => {
         if (cb.onProfilesUpdated) cb.onProfilesUpdated(data);
+      },
+      onAlertTriggered: (data) => {
+        if (cb.onAlertTriggered) cb.onAlertTriggered(data);
+      },
+      onAlertCleared: (data) => {
+        if (cb.onAlertCleared) cb.onAlertCleared(data);
+      },
+      onAlertsUpdated: (data) => {
+        if (cb.onAlertsUpdated) cb.onAlertsUpdated(data);
       },
       onLog: (entry) => prependLog(els.logBody, entry, 120),
     });
@@ -1931,6 +1952,670 @@
     ctrl.loadBase();
   }
 
+  function initAlertsPage() {
+    const els = Object.assign(readCommonElements(), {
+      autoAlertsCheck: document.getElementById("autoAlertsCheck"),
+      btnAckAlert: document.getElementById("btnAckAlert"),
+      btnSimExitOk: document.getElementById("btnSimExitOk"),
+      btnSimDialog: document.getElementById("btnSimDialog"),
+      activeAlertTitle: document.getElementById("activeAlertTitle"),
+      activeAlertMeta: document.getElementById("activeAlertMeta"),
+      activeAlertMsg: document.getElementById("activeAlertMsg"),
+      runningProcSelect: document.getElementById("runningProcSelect"),
+      watchColorInput: document.getElementById("watchColorInput"),
+      watchTtlInput: document.getElementById("watchTtlInput"),
+      btnWatchProc: document.getElementById("btnWatchProc"),
+      btnCopyProcName: document.getElementById("btnCopyProcName"),
+      watchesTableBody: document.getElementById("watchesTableBody"),
+      webhookTitleInput: document.getElementById("webhookTitleInput"),
+      webhookEventInput: document.getElementById("webhookEventInput"),
+      webhookSeveritySelect: document.getElementById("webhookSeveritySelect"),
+      webhookColorInput: document.getElementById("webhookColorInput"),
+      btnSendWebhook: document.getElementById("btnSendWebhook"),
+      alertRuleIdInput: document.getElementById("alertRuleIdInput"),
+      alertRuleNameInput: document.getElementById("alertRuleNameInput"),
+      alertTriggerSelect: document.getElementById("alertTriggerSelect"),
+      alertProcessInput: document.getElementById("alertProcessInput"),
+      alertTitleInput: document.getElementById("alertTitleInput"),
+      alertEventKeyInput: document.getElementById("alertEventKeyInput"),
+      alertExitFilterSelect: document.getElementById("alertExitFilterSelect"),
+      alertSeveritySelect: document.getElementById("alertSeveritySelect"),
+      alertPriorityInput: document.getElementById("alertPriorityInput"),
+      alertTtlInput: document.getElementById("alertTtlInput"),
+      alertBrightnessSelect: document.getElementById("alertBrightnessSelect"),
+      alertAutoClearCheck: document.getElementById("alertAutoClearCheck"),
+      alertEnabledCheck: document.getElementById("alertEnabledCheck"),
+      azCheckFrow: document.getElementById("azCheckFrow"),
+      azColorFrow: document.getElementById("azColorFrow"),
+      azCheckUnderglow: document.getElementById("azCheckUnderglow"),
+      azColorUnderglow: document.getElementById("azColorUnderglow"),
+      azCheckIndicators: document.getElementById("azCheckIndicators"),
+      azColorIndicators: document.getElementById("azColorIndicators"),
+      azCheckWasd: document.getElementById("azCheckWasd"),
+      azColorWasd: document.getElementById("azColorWasd"),
+      azCheckArrows: document.getElementById("azCheckArrows"),
+      azColorArrows: document.getElementById("azColorArrows"),
+      azCheckEsc: document.getElementById("azCheckEsc"),
+      azColorEsc: document.getElementById("azColorEsc"),
+      btnSaveAlertRule: document.getElementById("btnSaveAlertRule"),
+      btnClearAlertForm: document.getElementById("btnClearAlertForm"),
+      alertRulesCountBadge: document.getElementById("alertRulesCountBadge"),
+      alertRulesTableBody: document.getElementById("alertRulesTableBody"),
+      btnClearHistory: document.getElementById("btnClearHistory"),
+      alertHistoryBody: document.getElementById("alertHistoryBody"),
+    });
+
+    let rulesCache = [];
+
+    const zoneWidgets = [
+      { zone: "f_row", check: els.azCheckFrow, color: els.azColorFrow, def: "#00e676" },
+      { zone: "underglow", check: els.azCheckUnderglow, color: els.azColorUnderglow, def: "#00e676" },
+      { zone: "indicators", check: els.azCheckIndicators, color: els.azColorIndicators, def: "#ff3b30" },
+      { zone: "wasd", check: els.azCheckWasd, color: els.azColorWasd, def: "#00dcff" },
+      { zone: "arrows", check: els.azCheckArrows, color: els.azColorArrows, def: "#ffa500" },
+    ];
+
+    function resetAlertForm() {
+      if (els.alertRuleIdInput) els.alertRuleIdInput.value = "";
+      if (els.alertRuleNameInput) els.alertRuleNameInput.value = "";
+      if (els.alertTriggerSelect) els.alertTriggerSelect.value = "process_exit";
+      if (els.alertProcessInput) els.alertProcessInput.value = "";
+      if (els.alertTitleInput) els.alertTitleInput.value = "";
+      if (els.alertEventKeyInput) els.alertEventKeyInput.value = "";
+      if (els.alertExitFilterSelect) els.alertExitFilterSelect.value = "any";
+      if (els.alertSeveritySelect) els.alertSeveritySelect.value = "success";
+      if (els.alertPriorityInput) els.alertPriorityInput.value = "320";
+      if (els.alertTtlInput) els.alertTtlInput.value = "0";
+      if (els.alertBrightnessSelect) els.alertBrightnessSelect.value = "BOOST";
+      if (els.alertAutoClearCheck) els.alertAutoClearCheck.checked = true;
+      if (els.alertEnabledCheck) els.alertEnabledCheck.checked = true;
+      for (const w of zoneWidgets) {
+        if (w.check) w.check.checked = w.zone === "f_row" || w.zone === "underglow";
+        if (w.color) w.color.value = w.def;
+      }
+      if (els.azCheckEsc) els.azCheckEsc.checked = false;
+      if (els.azColorEsc) els.azColorEsc.value = "#ff3b30";
+    }
+
+    function loadAlertRuleIntoForm(rule) {
+      if (!rule) return;
+      if (els.alertRuleIdInput) els.alertRuleIdInput.value = rule.id || "";
+      if (els.alertRuleNameInput) els.alertRuleNameInput.value = rule.name || "";
+      if (els.alertTriggerSelect) els.alertTriggerSelect.value = rule.trigger_type || "process_exit";
+      if (els.alertProcessInput) els.alertProcessInput.value = rule.process_match || "";
+      if (els.alertTitleInput) els.alertTitleInput.value = rule.title_contains || "";
+      if (els.alertEventKeyInput) els.alertEventKeyInput.value = rule.event_key || "";
+      if (els.alertExitFilterSelect) els.alertExitFilterSelect.value = rule.exit_code_filter || "any";
+      if (els.alertSeveritySelect) els.alertSeveritySelect.value = rule.severity || "info";
+      if (els.alertPriorityInput) els.alertPriorityInput.value = String(rule.priority || 320);
+      if (els.alertTtlInput) els.alertTtlInput.value = String(rule.ttl_seconds || 0);
+      if (els.alertBrightnessSelect) els.alertBrightnessSelect.value = rule.brightness_mode || "";
+      if (els.alertAutoClearCheck) els.alertAutoClearCheck.checked = rule.auto_clear_on_focus !== false;
+      if (els.alertEnabledCheck) els.alertEnabledCheck.checked = rule.enabled !== false;
+
+      const zmap = rule.zone_colors || {};
+      for (const w of zoneWidgets) {
+        const rgba = zmap[w.zone];
+        if (w.check) w.check.checked = Boolean(rgba);
+        if (w.color && rgba) w.color.value = rgbToHex(rgba[0], rgba[1], rgba[2]);
+      }
+      const hasEsc = Array.isArray(rule.led_indices) && rule.led_indices.includes(0);
+      if (els.azCheckEsc) els.azCheckEsc.checked = hasEsc;
+      if (els.azColorEsc && Array.isArray(rule.led_color)) {
+        els.azColorEsc.value = rgbToHex(rule.led_color[0], rule.led_color[1], rule.led_color[2]);
+      }
+    }
+
+    function readAlertRuleFromForm() {
+      const zoneColors = {};
+      for (const w of zoneWidgets) {
+        if (w.check && w.check.checked && w.color) {
+          zoneColors[w.zone] = hexToRgba(w.color.value, 255);
+        }
+      }
+      const ledIndices = [];
+      let ledColor = null;
+      if (els.azCheckEsc && els.azCheckEsc.checked) {
+        ledIndices.push(0);
+        ledColor = hexToRgba(els.azColorEsc ? els.azColorEsc.value : "#ff3b30", 255);
+      }
+      return {
+        id: els.alertRuleIdInput ? els.alertRuleIdInput.value.trim() : "",
+        name: els.alertRuleNameInput ? els.alertRuleNameInput.value.trim() : "",
+        trigger_type: els.alertTriggerSelect ? els.alertTriggerSelect.value : "process_exit",
+        process_match: els.alertProcessInput ? els.alertProcessInput.value.trim() : "",
+        title_contains: els.alertTitleInput ? els.alertTitleInput.value.trim() : "",
+        event_key: els.alertEventKeyInput ? els.alertEventKeyInput.value.trim() : "",
+        exit_code_filter: els.alertExitFilterSelect ? els.alertExitFilterSelect.value : "any",
+        severity: els.alertSeveritySelect ? els.alertSeveritySelect.value : "info",
+        priority: Number(els.alertPriorityInput ? els.alertPriorityInput.value : 320),
+        ttl_seconds: Number(els.alertTtlInput ? els.alertTtlInput.value : 0),
+        brightness_mode: els.alertBrightnessSelect ? els.alertBrightnessSelect.value : null,
+        auto_clear_on_focus: Boolean(els.alertAutoClearCheck ? els.alertAutoClearCheck.checked : true),
+        enabled: Boolean(els.alertEnabledCheck ? els.alertEnabledCheck.checked : true),
+        zone_colors: zoneColors,
+        led_indices: ledIndices,
+        led_color: ledColor,
+      };
+    }
+
+    function renderActiveAlertBanner(activeAlert) {
+      if (!activeAlert) {
+        if (els.activeAlertTitle) els.activeAlertTitle.textContent = "[SIN ALERTA ACTIVA]";
+        if (els.activeAlertMeta) els.activeAlertMeta.textContent = "CAPA ALERT INACTIVA (ALPHA=0)";
+        if (els.activeAlertMsg) {
+          els.activeAlertMsg.textContent =
+            "La capa alert (prioridad 300) permanece transparente mientras no haya eventos pendientes.";
+        }
+        return;
+      }
+      if (els.activeAlertTitle) {
+        els.activeAlertTitle.textContent = `[ALERTA ACTIVA] ${activeAlert.title}`;
+      }
+      if (els.activeAlertMeta) {
+        els.activeAlertMeta.textContent = `${(activeAlert.source || "ALERTA").toUpperCase()} // ${(activeAlert.severity || "info").toUpperCase()}`;
+      }
+      if (els.activeAlertMsg) {
+        els.activeAlertMsg.textContent = activeAlert.message || "--";
+      }
+    }
+
+    function renderRunningProcesses(procs) {
+      if (!els.runningProcSelect || !Array.isArray(procs)) return;
+      const currentVal = els.runningProcSelect.value;
+      els.runningProcSelect.innerHTML = "";
+      if (procs.length === 0) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "(Sin procesos enumerados)";
+        els.runningProcSelect.appendChild(opt);
+        return;
+      }
+      for (const p of procs) {
+        const opt = document.createElement("option");
+        opt.value = JSON.stringify({ pid: p.pid, process_name: p.process_name });
+        opt.textContent = `${p.process_name} (PID ${p.pid})`;
+        els.runningProcSelect.appendChild(opt);
+      }
+      if (currentVal) els.runningProcSelect.value = currentVal;
+    }
+
+    function renderWatchesTable(watches) {
+      if (!els.watchesTableBody) return;
+      els.watchesTableBody.innerHTML = "";
+      if (!Array.isArray(watches) || watches.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 5;
+        td.className = "mono";
+        td.textContent = "Sin vigilancias puntuales activas.";
+        tr.appendChild(td);
+        els.watchesTableBody.appendChild(tr);
+        return;
+      }
+      for (const w of watches) {
+        const tr = document.createElement("tr");
+        const tdId = document.createElement("td");
+        tdId.className = "mono";
+        tdId.textContent = w.watch_id;
+
+        const tdLabel = document.createElement("td");
+        tdLabel.className = "mono";
+        tdLabel.textContent = w.label;
+
+        const tdSev = document.createElement("td");
+        tdSev.className = "mono";
+        tdSev.textContent = `[${(w.severity || "success").toUpperCase()}]`;
+
+        const tdZones = document.createElement("td");
+        tdZones.className = "mono";
+        tdZones.textContent = Object.keys(w.zone_colors || {}).join(", ") || "f_row, underglow";
+
+        const tdAct = document.createElement("td");
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "btn btn-sm";
+        btnDel.textContent = "CANCELAR";
+        btnDel.addEventListener("click", async () => {
+          try {
+            const res = await apiFetch(
+              "/api/alerts/watch",
+              { method: "POST", body: { action: "remove", watch_id: w.watch_id } },
+              "watchDel"
+            );
+            applyAlertsSnapshot(res);
+          } catch (err) {
+            if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+          }
+        });
+        tdAct.appendChild(btnDel);
+
+        tr.append(tdId, tdLabel, tdSev, tdZones, tdAct);
+        els.watchesTableBody.appendChild(tr);
+      }
+    }
+
+    function renderAlertRulesTable(rules) {
+      if (!els.alertRulesTableBody) return;
+      els.alertRulesTableBody.innerHTML = "";
+      if (els.alertRulesCountBadge) {
+        els.alertRulesCountBadge.textContent = `[${Array.isArray(rules) ? rules.length : 0} REGLAS]`;
+      }
+      if (!Array.isArray(rules) || rules.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 5;
+        td.className = "mono";
+        td.textContent = "Sin reglas configuradas.";
+        tr.appendChild(td);
+        els.alertRulesTableBody.appendChild(tr);
+        return;
+      }
+
+      for (const r of rules) {
+        const tr = document.createElement("tr");
+
+        const tdPrio = document.createElement("td");
+        tdPrio.className = "mono";
+        tdPrio.textContent = String(r.priority);
+
+        const tdName = document.createElement("td");
+        const st = document.createElement("strong");
+        st.textContent = r.name;
+        const sub = document.createElement("div");
+        sub.className = "muted mono";
+        sub.textContent = `${r.id} · [${(r.trigger_type || "").toUpperCase()}]`;
+        tdName.append(st, sub);
+
+        const tdCrit = document.createElement("td");
+        tdCrit.className = "mono-break";
+        if (r.trigger_type === "webhook") {
+          tdCrit.textContent = `event_key=${r.event_key}`;
+        } else if (r.trigger_type === "action_required") {
+          tdCrit.textContent = `${r.process_match || "*"} // ${r.title_contains || "(dialogo modal)"}`;
+        } else {
+          tdCrit.textContent = `${r.process_match} (exit: ${r.exit_code_filter || "any"})`;
+        }
+
+        const tdZones = document.createElement("td");
+        const zlist = Object.keys(r.zone_colors || {});
+        if (Array.isArray(r.led_indices) && r.led_indices.length) {
+          zlist.push(`LEDs(${r.led_indices.join(",")})`);
+        }
+        const zText = document.createElement("div");
+        zText.className = "mono";
+        zText.textContent = zlist.join(", ") || "f_row, underglow";
+        const badge = document.createElement("span");
+        badge.className = "badge-status " + (r.enabled ? "is-solid" : "is-muted");
+        badge.textContent = r.enabled ? "[ACTIVA]" : "[PAUSA]";
+        tdZones.append(zText, badge);
+
+        const tdAct = document.createElement("td");
+        const row = document.createElement("div");
+        row.className = "chip-row";
+
+        const btnTest = document.createElement("button");
+        btnTest.type = "button";
+        btnTest.className = "btn btn-sm";
+        btnTest.textContent = "PROBAR RAM";
+        btnTest.addEventListener("click", async () => {
+          try {
+            const res = await apiFetch(
+              "/api/alerts/evaluate",
+              { method: "POST", body: { action: "test_rule", id: r.id } },
+              "testAlert"
+            );
+            applyAlertsSnapshot(res);
+            if (els.actionNotice) {
+              els.actionNotice.textContent = `[PRUEBA RAM] Regla '${r.name}' proyectada en capa alert (${res.tx_packets || 0} tramas).`;
+            }
+          } catch (err) {
+            if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+          }
+        });
+
+        const btnEdit = document.createElement("button");
+        btnEdit.type = "button";
+        btnEdit.className = "btn btn-sm";
+        btnEdit.textContent = "EDITAR";
+        btnEdit.addEventListener("click", () => loadAlertRuleIntoForm(r));
+
+        const btnDel = document.createElement("button");
+        btnDel.type = "button";
+        btnDel.className = "btn btn-sm";
+        btnDel.textContent = "ELIMINAR";
+        btnDel.addEventListener("click", async () => {
+          try {
+            const res = await apiFetch(
+              "/api/alerts/delete",
+              { method: "POST", body: { id: r.id } },
+              "delAlertRule"
+            );
+            applyAlertsSnapshot(res);
+          } catch (err) {
+            if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+          }
+        });
+
+        row.append(btnTest, btnEdit, btnDel);
+        tdAct.appendChild(row);
+
+        tr.append(tdPrio, tdName, tdCrit, tdZones, tdAct);
+        els.alertRulesTableBody.appendChild(tr);
+      }
+    }
+
+    function renderAlertHistory(history) {
+      if (!els.alertHistoryBody) return;
+      els.alertHistoryBody.innerHTML = "";
+      if (!Array.isArray(history) || history.length === 0) {
+        const tr = document.createElement("tr");
+        const td = document.createElement("td");
+        td.colSpan = 5;
+        td.className = "mono";
+        td.textContent = "Sin alertas disparadas en esta sesion.";
+        tr.appendChild(td);
+        els.alertHistoryBody.appendChild(tr);
+        return;
+      }
+      for (const h of history.slice(0, 25)) {
+        const tr = document.createElement("tr");
+        const tdTime = document.createElement("td");
+        tdTime.className = "mono";
+        tdTime.textContent = (h.created_utc || "").slice(11, 19) || "--";
+
+        const tdSrc = document.createElement("td");
+        tdSrc.className = "mono";
+        tdSrc.textContent = h.source || "ALERTA";
+
+        const tdSev = document.createElement("td");
+        tdSev.className = "mono";
+        tdSev.textContent = `[${(h.severity || "info").toUpperCase()}]`;
+
+        const tdMsg = document.createElement("td");
+        const st = document.createElement("strong");
+        st.textContent = h.title || "";
+        const sub = document.createElement("div");
+        sub.className = "muted mono-break";
+        sub.textContent = h.message || "";
+        tdMsg.append(st, sub);
+
+        const tdAck = document.createElement("td");
+        tdAck.className = "mono";
+        tdAck.textContent = h.acknowledged ? "[RECONOCIDA]" : "[ACTIVA]";
+
+        tr.append(tdTime, tdSrc, tdSev, tdMsg, tdAck);
+        els.alertHistoryBody.appendChild(tr);
+      }
+    }
+
+    function applyAlertsSnapshot(data) {
+      if (!data) return;
+      if (els.autoAlertsCheck && typeof data.auto_enabled === "boolean") {
+        els.autoAlertsCheck.checked = data.auto_enabled;
+      }
+      renderActiveAlertBanner(data.active_alert || null);
+      if (Array.isArray(data.running_processes) && data.running_processes.length > 0) {
+        renderRunningProcesses(data.running_processes);
+      }
+      if (Array.isArray(data.watched_targets)) {
+        renderWatchesTable(data.watched_targets);
+      }
+      if (Array.isArray(data.rules)) {
+        rulesCache = data.rules;
+        renderAlertRulesTable(rulesCache);
+      }
+      if (Array.isArray(data.history)) {
+        renderAlertHistory(data.history);
+      }
+      if (Array.isArray(data.pixels)) {
+        ctrl.shared.pixels = data.pixels;
+        updateKeyboardPixels(els.kbdGrid, data.pixels);
+        ctrl.updateInspector(ctrl.shared.selectedLed);
+      }
+    }
+
+    async function refreshAlerts(includeProcs) {
+      const q = includeProcs ? "?processes=1" : "?processes=0";
+      try {
+        const data = await apiFetch(`/api/alerts${q}`, null, "alertsGet");
+        applyAlertsSnapshot(data);
+      } catch (err) {
+        if (err.name !== "AbortError" && els.actionNotice) {
+          els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      }
+    }
+
+    const ctrl = createSharedController(els, {
+      onLoaded: async () => {
+        await refreshAlerts(true);
+        if (rulesCache.length > 0 && els.alertRuleNameInput && !els.alertRuleNameInput.value) {
+          loadAlertRuleIntoForm(rulesCache[0]);
+        }
+      },
+      onAlertsUpdated: (data) => applyAlertsSnapshot(data),
+    });
+
+    if (els.autoAlertsCheck) {
+      els.autoAlertsCheck.addEventListener("change", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/alerts/config",
+            { method: "POST", body: { auto_enabled: els.autoAlertsCheck.checked } },
+            "alertsCfg"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = els.autoAlertsCheck.checked
+              ? "[MONITOR WIN32 DE PROCESOS Y DIALOGOS ACTIVO]"
+              : "[MONITOR WIN32 EN PAUSA]";
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnAckAlert) {
+      els.btnAckAlert.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/alerts/ack",
+            { method: "POST", body: { reason: "Alerta reconocida manualmente en UI" } },
+            "ackAlert"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[CAPA ALERT LIMPIA EN RAM] (${res.tx_packets || 0} tramas)`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnSimExitOk) {
+      els.btnSimExitOk.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/alerts/evaluate",
+            {
+              method: "POST",
+              body: { action: "simulate_exit", process_name: "blender.exe", pid: 4820, exit_code: 0 },
+            },
+            "simExit"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[SIMULACION PROCESO OK] (${res.tx_packets || 0} tramas en RAM)`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnSimDialog) {
+      els.btnSimDialog.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/alerts/evaluate",
+            {
+              method: "POST",
+              body: {
+                action: "simulate_dialog",
+                process_name: "acad.exe",
+                window_title: "Confirmar - Guardar cambios antes de cerrar",
+                hwnd: 9012,
+              },
+            },
+            "simDlg"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[SIMULACION ACCION REQUERIDA] (${res.tx_packets || 0} tramas en RAM)`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnWatchProc) {
+      els.btnWatchProc.addEventListener("click", async () => {
+        const raw = els.runningProcSelect ? els.runningProcSelect.value : "";
+        if (!raw) return;
+        try {
+          const parsed = JSON.parse(raw);
+          const color = els.watchColorInput ? els.watchColorInput.value : "#00e676";
+          const ttl = Number(els.watchTtlInput ? els.watchTtlInput.value : 0);
+          const res = await apiFetch(
+            "/api/alerts/watch",
+            {
+              method: "POST",
+              body: {
+                action: "add",
+                pid: parsed.pid,
+                process_name: parsed.process_name,
+                color,
+                zones: ["f_row", "underglow"],
+                ttl_seconds: ttl,
+              },
+            },
+            "watchAdd"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[VIGILANDO PROCESO] ${parsed.process_name} (PID ${parsed.pid})`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnCopyProcName) {
+      els.btnCopyProcName.addEventListener("click", () => {
+        const raw = els.runningProcSelect ? els.runningProcSelect.value : "";
+        if (!raw || !els.alertProcessInput) return;
+        try {
+          const parsed = JSON.parse(raw);
+          els.alertProcessInput.value = parsed.process_name || "";
+          if (els.alertRuleNameInput && !els.alertRuleNameInput.value.trim()) {
+            els.alertRuleNameInput.value = `Finalizacion ${parsed.process_name}`;
+          }
+        } catch (_err) {
+          // ignore
+        }
+      });
+    }
+
+    if (els.btnSendWebhook) {
+      els.btnSendWebhook.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/notify",
+            {
+              method: "POST",
+              body: {
+                title: els.webhookTitleInput ? els.webhookTitleInput.value.trim() : "Aviso Webhook",
+                event_key: els.webhookEventInput ? els.webhookEventInput.value.trim() : "task_done",
+                severity: els.webhookSeveritySelect ? els.webhookSeveritySelect.value : "success",
+                color: els.webhookColorInput ? els.webhookColorInput.value : "#00e676",
+                zones: ["f_row", "underglow"],
+              },
+            },
+            "sendWhk"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[WEBHOOK /API/NOTIFY EN RAM] (${res.tx_packets || 0} tramas)`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnSaveAlertRule) {
+      els.btnSaveAlertRule.addEventListener("click", async () => {
+        try {
+          const rule = readAlertRuleFromForm();
+          const res = await apiFetch(
+            "/api/alerts/rule",
+            { method: "POST", body: rule },
+            "saveAlertRule"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[REGLA GUARDADA] '${res.saved_rule.name}'`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[AVISO] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnApply) {
+      els.btnApply.addEventListener("click", async () => {
+        try {
+          const rule = readAlertRuleFromForm();
+          const res = await apiFetch(
+            "/api/alerts/evaluate",
+            { method: "POST", body: { action: "test_rule", rule, require_device: true } },
+            "testFormRule"
+          );
+          applyAlertsSnapshot(res);
+          if (els.actionNotice) {
+            els.actionNotice.textContent = `[PRUEBA RAM] Regla '${rule.name || rule.id}' proyectada (${res.tx_packets || 0} tramas, 0 EEPROM).`;
+          }
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[AVISO] ${err.message}`;
+        }
+      });
+    }
+
+    if (els.btnClearAlertForm) els.btnClearAlertForm.addEventListener("click", resetAlertForm);
+    if (els.btnClearHistory) {
+      els.btnClearHistory.addEventListener("click", async () => {
+        try {
+          const res = await apiFetch(
+            "/api/alerts/ack",
+            { method: "POST", body: { clear_history: true, reason: "Historial y alerta limpiados" } },
+            "clrHist"
+          );
+          applyAlertsSnapshot(res);
+        } catch (err) {
+          if (els.actionNotice) els.actionNotice.textContent = `[ERROR] ${err.message}`;
+        }
+      });
+    }
+    if (els.btnRefresh) els.btnRefresh.addEventListener("click", () => refreshAlerts(true));
+
+    ctrl.loadBase();
+  }
+
   global.CtrlStudio = {
     apiFetch,
     hexToRgba,
@@ -1946,6 +2631,7 @@
     initLightingPage,
     initBrightnessPage,
     initProfilesPage,
+    initAlertsPage,
   };
 })(window);
 

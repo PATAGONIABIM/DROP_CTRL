@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CTRL-Studio — Procesos Finalizados y Accion Requerida (Drop CTRL v2)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow+Mono:wght@400;500;600&family=Barlow:wght@300;400;500;600;700&display=swap">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand-group">
+        <span class="brand-kicker">DROP CTRL V2 // XAP 0xFF51 · 127.0.0.1</span>
+        <h1 class="brand-title">CTRL-Studio</h1>
+      </div>
+      <div class="topbar-meta">
+        <span id="sseStatus" class="badge-status is-muted">[SSE CONECTANDO]</span>
+        <span id="deviceStatus" class="badge-status is-muted" aria-live="polite">[SINCRONIZANDO]</span>
+      </div>
+    </header>
+
+    <nav class="nav-links" aria-label="Modulos CTRL-Studio">
+      <a class="nav-link" href="/">HUB</a>
+      <a class="nav-link" href="/lighting.html">ILUMINACION 119</a>
+      <a class="nav-link" href="/brightness.html">BRILLO 255 PWM</a>
+      <a class="nav-link" href="/profiles.html">PERFILES</a>
+      <a class="nav-link is-active" href="/alerts.html">ALERTAS</a>
+      <span class="nav-link is-disabled" title="Disponible en Etapa 6">WHATSAPP [ETAPA 6]</span>
+    </nav>
+
+    <div id="errorBanner" class="banner" role="alert" aria-live="polite"></div>
+
+    <section class="stats-grid" aria-label="Telemetria del teclado">
+      <div class="stat-card">
+        <div class="stat-label">CANALES FISICOS</div>
+        <div id="statLeds" class="stat-val">--</div>
+        <div id="statLedsSub" class="stat-sub">87 teclas + 32 perimetro</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">LIMITE PWM ACTUAL</div>
+        <div id="statMaxPwm" class="stat-val">--</div>
+        <div id="statMaxPwmSub" class="stat-sub">Modo ESTANDAR | Tope HSV 191</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">FIRMWARE QMK / XAP</div>
+        <div id="statFw" class="stat-val">--</div>
+        <div id="statFwSub" class="stat-sub">Consultando HID mi_02</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">CARGA OVERLAY RAM</div>
+        <div id="statPower" class="stat-val">--</div>
+        <div id="statPowerSub" class="stat-sub">Presupuesto USB max 75%</div>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <section class="card" aria-labelledby="alertsCardTitle">
+        <div class="card-head">
+          <h2 id="alertsCardTitle" class="card-title">PROCESOS FINALIZADOS, DIALOGOS Y WEBHOOK /API/NOTIFY (CAPA ALERT · PRIORIDAD 300 · RAM)</h2>
+          <button id="btnRefresh" type="button" class="btn">REESCANEAR PROCESOS</button>
+        </div>
+        <div class="card-body">
+          <div class="toolbar">
+            <label class="checkbox-field">
+              <input id="autoAlertsCheck" type="checkbox">
+              MONITOR WIN32 ACTIVO (PROCESOS + DIALOGOS)
+            </label>
+            <button id="btnAckAlert" type="button" class="btn btn-primary">ACUSAR RECIBO / LIMPIAR ALERTA RAM</button>
+            <button id="btnSimExitOk" type="button" class="btn">SIMULAR PROCESO OK (RAM)</button>
+            <button id="btnSimDialog" type="button" class="btn">SIMULAR DIALOGO ACCION REQ. (RAM)</button>
+          </div>
+
+          <div class="table-container">
+            <table>
+              <tbody>
+                <tr>
+                  <th>ALERTA ACTIVA EN CAPA</th>
+                  <td id="activeAlertTitle" class="mono">[SIN ALERTA ACTIVA]</td>
+                  <th>ORIGEN / SEVERIDAD</th>
+                  <td id="activeAlertMeta" class="mono">--</td>
+                </tr>
+                <tr>
+                  <th>DETALLE DEL EVENTO</th>
+                  <td id="activeAlertMsg" class="mono-break" colspan="3">La capa alert (prioridad 300) permanece transparente (alpha=0) mientras no haya alertas pendientes.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="toolbar">
+            <div class="field">
+              <label for="runningProcSelect">PROCESOS EN EJECUCION (VIGILANCIA PUNTUAL)</label>
+              <select id="runningProcSelect" class="select"></select>
+            </div>
+            <div class="field">
+              <label for="watchColorInput">COLOR AL FINALIZAR</label>
+              <div class="swatch-wrap">
+                <input id="watchColorInput" class="swatch" type="color" value="#00e676">
+              </div>
+            </div>
+            <div class="field">
+              <label for="watchTtlInput">TTL (SEG, 0=FIJO)</label>
+              <input id="watchTtlInput" class="input num-short" type="number" min="0" max="3600" value="0">
+            </div>
+            <button id="btnWatchProc" type="button" class="btn btn-primary">VIGILAR HASTA QUE TERMINE</button>
+            <button id="btnCopyProcName" type="button" class="btn">COPIAR A REGLA</button>
+          </div>
+
+          <div class="toolbar">
+            <div class="field">
+              <label for="webhookTitleInput">WEBHOOK /API/NOTIFY · TITULO</label>
+              <input id="webhookTitleInput" class="input" type="text" value="Compilacion completada">
+            </div>
+            <div class="field">
+              <label for="webhookEventInput">EVENT_KEY</label>
+              <input id="webhookEventInput" class="input" type="text" value="task_done">
+            </div>
+            <div class="field">
+              <label for="webhookSeveritySelect">SEVERIDAD</label>
+              <select id="webhookSeveritySelect" class="select">
+                <option value="success">SUCCESS (#00E676)</option>
+                <option value="info">INFO (#00DCFF)</option>
+                <option value="warning">WARNING (#FFA500)</option>
+                <option value="error">ERROR (#FF3B30)</option>
+                <option value="action_required">ACTION REQUIRED (#FF3B30)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="webhookColorInput">COLOR</label>
+              <div class="swatch-wrap">
+                <input id="webhookColorInput" class="swatch" type="color" value="#00e676">
+              </div>
+            </div>
+            <button id="btnSendWebhook" type="button" class="btn">DISPARAR /API/NOTIFY EN RAM</button>
+          </div>
+
+          <div class="toolbar">
+            <div class="field">
+              <label for="alertRuleIdInput">ID SLUG (OPCIONAL)</label>
+              <input id="alertRuleIdInput" class="input" type="text" placeholder="auto desde nombre">
+            </div>
+            <div class="field">
+              <label for="alertRuleNameInput">NOMBRE DE REGLA</label>
+              <input id="alertRuleNameInput" class="input" type="text" placeholder="Render Blender terminado">
+            </div>
+            <div class="field">
+              <label for="alertTriggerSelect">DISPARADOR</label>
+              <select id="alertTriggerSelect" class="select">
+                <option value="process_exit">PROCESO FINALIZADO (EXIT)</option>
+                <option value="action_required">DIALOGO / ACCION REQUERIDA</option>
+                <option value="webhook">WEBHOOK (/API/NOTIFY EVENT_KEY)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="alertProcessInput">PROCESO (.EXE / GLOB)</label>
+              <input id="alertProcessInput" class="input" type="text" placeholder="blender.exe,ffmpeg.exe">
+            </div>
+            <div class="field">
+              <label for="alertTitleInput">TITULO DIALOGO (OPCIONAL |)</label>
+              <input id="alertTitleInput" class="input" type="text" placeholder="Confirmar|Guardar cambios|Error">
+            </div>
+            <div class="field">
+              <label for="alertEventKeyInput">EVENT_KEY WEBHOOK</label>
+              <input id="alertEventKeyInput" class="input" type="text" placeholder="task_done">
+            </div>
+            <div class="field">
+              <label for="alertExitFilterSelect">FILTRO EXIT CODE</label>
+              <select id="alertExitFilterSelect" class="select">
+                <option value="any">CUALQUIER SALIDA</option>
+                <option value="zero">SOLO EXITO (EXIT = 0)</option>
+                <option value="nonzero">SOLO FALLO (EXIT != 0)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="alertSeveritySelect">SEVERIDAD</label>
+              <select id="alertSeveritySelect" class="select">
+                <option value="success">SUCCESS</option>
+                <option value="info">INFO</option>
+                <option value="warning">WARNING</option>
+                <option value="error">ERROR</option>
+                <option value="action_required">ACTION REQUIRED</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="alertPriorityInput">PRIORIDAD</label>
+              <input id="alertPriorityInput" class="input num-short" type="number" min="1" max="999" value="320">
+            </div>
+            <div class="field">
+              <label for="alertTtlInput">TTL (SEG)</label>
+              <input id="alertTtlInput" class="input num-short" type="number" min="0" max="3600" value="0">
+            </div>
+            <div class="field">
+              <label for="alertBrightnessSelect">BRILLO</label>
+              <select id="alertBrightnessSelect" class="select">
+                <option value="BOOST">BOOST LINEAL (255 PWM)</option>
+                <option value="ESTANDAR">ESTANDAR (191 HSV)</option>
+                <option value="">MANTENER ACTUAL</option>
+              </select>
+            </div>
+            <label class="checkbox-field">
+              <input id="alertAutoClearCheck" type="checkbox" checked>
+              LIMPIAR AL ENFOCAR VENTANA
+            </label>
+            <label class="checkbox-field">
+              <input id="alertEnabledCheck" type="checkbox" checked>
+              REGLA ACTIVA
+            </label>
+          </div>
+
+          <div class="zone-grid" aria-label="Zonas de iluminacion para capa alert">
+            <div class="zone-row">
+              <label><input id="azCheckFrow" type="checkbox" checked> FILA F1..F12</label>
+              <input id="azColorFrow" class="swatch" type="color" value="#00e676" aria-label="Color Fila F">
+            </div>
+            <div class="zone-row">
+              <label><input id="azCheckUnderglow" type="checkbox" checked> PERIMETRO (32)</label>
+              <input id="azColorUnderglow" class="swatch" type="color" value="#00e676" aria-label="Color Perimetro">
+            </div>
+            <div class="zone-row">
+              <label><input id="azCheckIndicators" type="checkbox"> INDICADORES (CAPS/SCRLK)</label>
+              <input id="azColorIndicators" class="swatch" type="color" value="#ff3b30" aria-label="Color Indicadores">
+            </div>
+            <div class="zone-row">
+              <label><input id="azCheckWasd" type="checkbox"> BLOQUE WASD</label>
+              <input id="azColorWasd" class="swatch" type="color" value="#00dcff" aria-label="Color WASD">
+            </div>
+            <div class="zone-row">
+              <label><input id="azCheckArrows" type="checkbox"> FLECHAS</label>
+              <input id="azColorArrows" class="swatch" type="color" value="#ffa500" aria-label="Color Flechas">
+            </div>
+            <div class="zone-row">
+              <label><input id="azCheckEsc" type="checkbox"> TECLA ESC (#0)</label>
+              <input id="azColorEsc" class="swatch" type="color" value="#ff3b30" aria-label="Color ESC">
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <button id="btnSaveAlertRule" type="button" class="btn btn-primary">GUARDAR REGLA</button>
+            <button id="btnClearAlertForm" type="button" class="btn">NUEVA / LIMPIAR</button>
+            <button id="btnApply" type="button" class="btn" disabled>PROBAR REGLA EN RAM</button>
+            <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
+            <span id="actionNotice" class="action-note" aria-live="polite">Solo RAM (0 EEPROM) · Capa alert prioridad 300</span>
+          </div>
+
+          <div class="kbd-stage">
+            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Vista previa compuesta 119 LEDs de capa base, perfil y alerta"></div>
+          </div>
+
+          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
+            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
+            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
+            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
+            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
+          </div>
+        </div>
+      </section>
+
+      <div class="side-stack">
+        <section class="card" aria-labelledby="watchesCardTitle">
+          <div class="card-head">
+            <h2 id="watchesCardTitle" class="card-title">VIGILANCIAS PUNTUALES POR PID</h2>
+          </div>
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>ID VIGILANCIA</th>
+                  <th>PROCESO / PID</th>
+                  <th>SEVERIDAD</th>
+                  <th>ZONAS</th>
+                  <th>ACCION</th>
+                </tr>
+              </thead>
+              <tbody id="watchesTableBody">
+                <tr>
+                  <td colspan="5" class="mono">Sin vigilancias puntuales activas.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="rulesTableTitle">
+          <div class="card-head">
+            <h2 id="rulesTableTitle" class="card-title">CATALOGO DE REGLAS (PROFILES/PROCESS_ALERTS.JSON)</h2>
+            <span id="alertRulesCountBadge" class="badge-status">[0 REGLAS]</span>
+          </div>
+          <div class="table-container">
+            <table>
+              <thead>
+                <tr>
+                  <th>PRIORIDAD</th>
+                  <th>REGLA / TIPO</th>
+                  <th>CRITERIO</th>
+                  <th>ZONAS / ESTADO</th>
+                  <th>ACCIONES RAM</th>
+                </tr>
+              </thead>
+              <tbody id="alertRulesTableBody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="historyCardTitle">
+          <div class="card-head">
+            <h2 id="historyCardTitle" class="card-title">HISTORIAL DE ALERTAS</h2>
+            <button id="btnClearHistory" type="button" class="btn btn-sm">LIMPIAR HISTORIAL</button>
+          </div>
+          <div class="table-container log-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>ORIGEN</th>
+                  <th>SEVERIDAD</th>
+                  <th>TITULO Y DETALLE</th>
+                  <th>ESTADO</th>
+                </tr>
+              </thead>
+              <tbody id="alertHistoryBody">
+                <tr>
+                  <td colspan="5" class="mono">Sin alertas disparadas en esta sesion.</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="card" aria-labelledby="logsCardTitle">
+          <div class="card-head">
+            <h2 id="logsCardTitle" class="card-title">REGISTRO EN VIVO (SSE / WIN32)</h2>
+          </div>
+          <div class="table-container log-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th>UTC</th>
+                  <th>NIVEL</th>
+                  <th>ORIGEN</th>
+                  <th>MENSAJE</th>
+                </tr>
+              </thead>
+              <tbody id="logBody">
+                <tr>
+                  <td colspan="4" class="muted">Esperando eventos SSE...</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="/core.js"></script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      window.CtrlStudio.initAlertsPage();
+    });
+  </script>
+</body>
+</html>

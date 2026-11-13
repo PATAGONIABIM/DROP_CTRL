@@ -29,6 +29,20 @@ from src.compositor import (
     load_lighting_preset,
     save_lighting_preset,
 )
+from src.monitors.process_monitor import (
+    ActionDialogInfo,
+    AlertEvent,
+    ProcessAlertRule,
+    ProcessMonitor,
+    RunningProcessInfo,
+    SEVERITY_DEFAULT_COLORS,
+    VALID_SEVERITIES,
+    enumerate_action_dialogs_win32,
+    enumerate_running_processes_win32,
+    load_process_alerts_store,
+    query_process_exit_code_win32,
+    save_process_alerts_store,
+)
 from src.monitors.window_monitor import (
     ForegroundWindowInfo,
     WindowMonitor,
@@ -266,6 +280,9 @@ class BridgeState:
         all_interfaces_probe: Callable[[int], list[dict]] | None = None,
         foreground_provider: Callable[[], ForegroundWindowInfo | None] | None = None,
         open_windows_provider: Callable[[int], list[dict[str, Any]]] | None = None,
+        processes_provider: Callable[[int], list[RunningProcessInfo]] | None = None,
+        dialogs_provider: Callable[[int], list[ActionDialogInfo]] | None = None,
+        exit_code_provider: Callable[[int], tuple[bool, int | None]] | None = None,
         web_dir: Path | None = None,
         profiles_dir: Path | None = None,
         bus: EventBus | None = None,
@@ -284,6 +301,9 @@ class BridgeState:
         self._interface_probe = interface_probe or find_drop_xap_interface
         self._all_interfaces_probe = all_interfaces_probe or enumerate_drop_hid_interfaces
         self._open_windows_provider = open_windows_provider or enumerate_open_windows_win32
+        self._processes_provider = processes_provider or enumerate_running_processes_win32
+        self._dialogs_provider = dialogs_provider or enumerate_action_dialogs_win32
+        self._exit_code_provider = exit_code_provider or query_process_exit_code_win32
         self._client: CtrlV2XapClient | None = None
         self._layout = get_physical_layout()
 
@@ -318,6 +338,20 @@ class BridgeState:
             poll_interval_s=0.35,
         )
 
+        alerts_cfg, initial_alert_rules = load_process_alerts_store(self.profiles_dir)
+        self._alerts_auto_enabled: bool = bool(alerts_cfg.get("auto_enabled", False))
+        self._alert_rules: list[ProcessAlertRule] = list(initial_alert_rules)
+        self._active_alert: AlertEvent | None = None
+        self._alert_history: deque[AlertEvent] = deque(maxlen=60)
+        self._process_monitor = ProcessMonitor(
+            self._on_process_alert,
+            on_expired=self._on_alert_expired,
+            processes_provider=self._processes_provider,
+            dialogs_provider=self._dialogs_provider,
+            exit_code_provider=self._exit_code_provider,
+            poll_interval_s=1.0,
+        )
+
         self._last_connected: bool | None = None
         self._last_bootloader: bool | None = None
         self._status_cache: dict[str, Any] = self._build_disconnected_status(False)
@@ -334,8 +368,17 @@ class BridgeState:
     def stop_window_monitor(self) -> None:
         self._window_monitor.stop()
 
+    def start_process_monitor(self) -> None:
+        self._process_monitor.start(
+            lambda: (self._alerts_auto_enabled, list(self._alert_rules), self._active_alert)
+        )
+
+    def stop_process_monitor(self) -> None:
+        self._process_monitor.stop()
+
     def close(self) -> None:
         self.stop_window_monitor()
+        self.stop_process_monitor()
         with self._lock:
             self._drop_client()
 
@@ -1397,6 +1440,32 @@ class BridgeState:
         self.append_log("INFO", log_source, f"{log_message} | tramas={tx_packets}")
         return overlay_payload
 
+    def _maybe_clear_alert_on_focus_locked(
+        self,
+        info: ForegroundWindowInfo | None,
+        *,
+        require_device: bool = False,
+    ) -> bool:
+        if (
+            info is None
+            or self._active_alert is None
+            or not self._active_alert.auto_clear_on_focus
+        ):
+            return False
+        focus_matches_hwnd = self._active_alert.hwnd > 0 and info.hwnd == self._active_alert.hwnd
+        focus_matches_proc = bool(
+            self._active_alert.process_name
+            and info.process_name
+            and info.process_name.lower() == self._active_alert.process_name.lower()
+        )
+        if not (focus_matches_hwnd or focus_matches_proc):
+            return False
+        self._clear_active_alert_locked(
+            reason=f"Alerta limpiada al enfocar {info.process_name or info.hwnd}",
+            require_device=require_device,
+        )
+        return True
+
     def _on_window_changed(self, info: ForegroundWindowInfo | None) -> None:
         with self._lock:
             self._current_window = info
@@ -1409,6 +1478,7 @@ class BridgeState:
                     "timestamp_utc": utc_now_iso(),
                 },
             )
+            self._maybe_clear_alert_on_focus_locked(info, require_device=False)
             if self._window_auto_enabled:
                 self._apply_window_evaluation(info, force=False, require_device=False)
 
@@ -1647,6 +1717,10 @@ class BridgeState:
                         "timestamp_utc": utc_now_iso(),
                     },
                 )
+                self._maybe_clear_alert_on_focus_locked(
+                    info,
+                    require_device=bool(opts.get("require_device", False)),
+                )
             else:
                 info = self._window_monitor.sample_once(force_notify=False)
                 self._current_window = info
@@ -1661,6 +1735,458 @@ class BridgeState:
             )
             snapshot = self.get_profiles_payload(include_open_windows=False)
             return {**snapshot, **eval_res}
+
+    def _on_process_alert(self, evt: AlertEvent) -> None:
+        with self._lock:
+            self._activate_alert_locked(evt, require_device=False)
+
+    def _on_alert_expired(self, evt: AlertEvent) -> None:
+        with self._lock:
+            if self._active_alert is not None and self._active_alert.alert_id == evt.alert_id:
+                self._clear_active_alert_locked(
+                    reason=f"TTL expirado para alerta '{evt.title}'",
+                    require_device=False,
+                )
+
+    def _activate_alert_locked(
+        self,
+        evt: AlertEvent,
+        *,
+        require_device: bool = False,
+    ) -> dict[str, Any]:
+        self._active_alert = evt
+        self._alert_history.appendleft(evt)
+        pixels = evt.resolve_pixels()
+        self.compositor.set_layer_pixels("alert", pixels, priority=300, enabled=True)
+        if evt.brightness_mode:
+            self.compositor.set_brightness_controls(brightness_mode=evt.brightness_mode)
+            self._brightness_mode = self.compositor.brightness_mode
+
+        overlay_res = self._sync_composed_to_ram(
+            auto_enable=True,
+            require_device=require_device,
+            log_source="ALERTA",
+            log_message=f"[{evt.severity.upper()}] {evt.title} — {evt.message}",
+        )
+        alert_dict = evt.to_dict()
+        self.bus.publish(
+            "alert_triggered",
+            {
+                "alert": alert_dict,
+                "tx_packets": overlay_res.get("tx_packets", 0),
+                "timestamp_utc": utc_now_iso(),
+            },
+        )
+        snapshot = self.get_alerts_payload(include_processes=False)
+        self.bus.publish("alerts_updated", snapshot)
+        return {"alert": alert_dict, **overlay_res, **snapshot}
+
+    def _clear_active_alert_locked(
+        self,
+        *,
+        reason: str = "Alerta reconocida por usuario",
+        clear_history: bool = False,
+        require_device: bool = False,
+    ) -> dict[str, Any]:
+        prev_alert = self._active_alert
+        if prev_alert is not None:
+            prev_alert.acknowledged = True
+            if prev_alert.hwnd > 0:
+                self._process_monitor.mark_dialog_acknowledged(prev_alert.hwnd, prev_alert.title)
+            self._active_alert = None
+
+        if clear_history:
+            self._alert_history.clear()
+
+        self.compositor.set_layer_pixels(
+            "alert",
+            [RgbaPixel.transparent() for _ in range(LED_COUNT)],
+            priority=300,
+            enabled=False,
+        )
+        overlay_res = self._sync_composed_to_ram(
+            auto_enable=True,
+            require_device=require_device,
+            log_source="ALERTA",
+            log_message=reason,
+        )
+        self.bus.publish(
+            "alert_cleared",
+            {
+                "cleared_alert_id": prev_alert.alert_id if prev_alert else None,
+                "reason": reason,
+                "tx_packets": overlay_res.get("tx_packets", 0),
+                "timestamp_utc": utc_now_iso(),
+            },
+        )
+        snapshot = self.get_alerts_payload(include_processes=False)
+        self.bus.publish("alerts_updated", snapshot)
+        return {
+            "cleared": prev_alert is not None,
+            "cleared_alert": prev_alert.to_dict() if prev_alert else None,
+            **overlay_res,
+            **snapshot,
+        }
+
+    def get_alerts_payload(self, *, include_processes: bool = True) -> dict[str, Any]:
+        with self._lock:
+            if self._active_alert is not None and self._active_alert.is_expired():
+                self._clear_active_alert_locked(
+                    reason=f"TTL expirado para alerta '{self._active_alert.title}'",
+                    require_device=False,
+                )
+
+            running_procs: list[dict[str, Any]] = []
+            open_dialogs: list[dict[str, Any]] = []
+            if include_processes:
+                try:
+                    running_procs = [p.to_dict() for p in self._processes_provider(140)]
+                except OSError:
+                    running_procs = []
+                try:
+                    open_dialogs = [d.to_dict() for d in self._dialogs_provider(40)]
+                except OSError:
+                    open_dialogs = []
+
+            composed, report = self.compositor.compose()
+            return {
+                "auto_enabled": self._alerts_auto_enabled,
+                "monitor_running": self._process_monitor.is_running,
+                "active_alert": self._active_alert.to_dict() if self._active_alert else None,
+                "history": [evt.to_dict() for evt in self._alert_history],
+                "rules": [rule.to_dict() for rule in self._alert_rules],
+                "watched_targets": [w.to_dict() for w in self._process_monitor.list_watches()],
+                "running_processes": running_procs,
+                "open_dialogs": open_dialogs,
+                "layers": self.compositor.describe_layers(),
+                "power_report": report.to_dict(),
+                "pixels": [[px.r, px.g, px.b, px.a] for px in composed],
+            }
+
+    def update_alerts_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            if "auto_enabled" in payload:
+                self._alerts_auto_enabled = bool(payload["auto_enabled"])
+                if self._alerts_auto_enabled:
+                    self._process_monitor.reset_baseline()
+            save_process_alerts_store(
+                self._alert_rules,
+                auto_enabled=self._alerts_auto_enabled,
+                profiles_dir=self.profiles_dir,
+            )
+            snapshot = self.get_alerts_payload(include_processes=False)
+            self.bus.publish("alerts_updated", snapshot)
+            return snapshot
+
+    def save_alert_rule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        rule = ProcessAlertRule.from_dict(payload)
+        with self._lock:
+            updated: list[ProcessAlertRule] = []
+            replaced = False
+            for existing in self._alert_rules:
+                if existing.id == rule.id:
+                    updated.append(rule)
+                    replaced = True
+                else:
+                    updated.append(existing)
+            if not replaced:
+                updated.append(rule)
+            self._alert_rules = updated
+            save_process_alerts_store(
+                self._alert_rules,
+                auto_enabled=self._alerts_auto_enabled,
+                profiles_dir=self.profiles_dir,
+            )
+            self.append_log("INFO", "ALERTA", f"Regla de alerta guardada: '{rule.name}' ({rule.trigger_type})")
+            snapshot = self.get_alerts_payload(include_processes=False)
+            self.bus.publish("alerts_updated", snapshot)
+            return {"saved_rule": rule.to_dict(), **snapshot}
+
+    def delete_alert_rule(self, payload: dict[str, Any]) -> dict[str, Any]:
+        target_id = str(payload.get("id", "")).strip()
+        if not target_id:
+            raise ValueError("Falta 'id' de regla de alerta a eliminar.")
+        with self._lock:
+            filtered = [r for r in self._alert_rules if r.id != target_id]
+            if len(filtered) == len(self._alert_rules):
+                raise ValueError(f"Regla de alerta no encontrada: {target_id}")
+            self._alert_rules = filtered
+            save_process_alerts_store(
+                self._alert_rules,
+                auto_enabled=self._alerts_auto_enabled,
+                profiles_dir=self.profiles_dir,
+            )
+            self.append_log("INFO", "ALERTA", f"Regla de alerta eliminada: {target_id}")
+            snapshot = self.get_alerts_payload(include_processes=False)
+            self.bus.publish("alerts_updated", snapshot)
+            return {"deleted_id": target_id, **snapshot}
+
+    def manage_process_watch(self, payload: dict[str, Any]) -> dict[str, Any]:
+        action = str(payload.get("action", "add")).strip().lower()
+        with self._lock:
+            if action == "remove":
+                watch_id = str(payload.get("watch_id", "")).strip()
+                if not watch_id:
+                    raise ValueError("Falta 'watch_id' para cancelar vigilancia.")
+                removed = self._process_monitor.remove_watch(watch_id)
+                if not removed:
+                    raise ValueError(f"Vigilancia no encontrada: {watch_id}")
+                self.append_log("INFO", "ALERTA", f"Vigilancia de proceso cancelada: {watch_id}")
+                snapshot = self.get_alerts_payload(include_processes=False)
+                self.bus.publish("alerts_updated", snapshot)
+                return {"removed_watch_id": watch_id, **snapshot}
+
+            zones: dict[str, list[int]] | None = None
+            if isinstance(payload.get("zone_colors"), dict) and payload["zone_colors"]:
+                zones = dict(payload["zone_colors"])
+            elif payload.get("zones") or payload.get("color"):
+                raw_zones = payload.get("zones") or ["f_row", "underglow"]
+                px = parse_color_input(payload.get("color", "#00e676"))
+                zones = {
+                    str(z): [px.r, px.g, px.b, px.a]
+                    for z in raw_zones
+                    if str(z) in LED_REGIONS
+                }
+
+            target = self._process_monitor.add_watch(
+                pid=int(payload.get("pid", 0) or 0),
+                process_name=str(payload.get("process_name", "")).strip(),
+                label=str(payload.get("label", "")).strip(),
+                severity=str(payload.get("severity", "success")).strip(),
+                zone_colors=zones,
+                brightness_mode=payload.get("brightness_mode", "BOOST"),
+                ttl_seconds=int(payload.get("ttl_seconds", 0) or 0),
+            )
+            self.append_log("INFO", "ALERTA", f"Vigilando proceso hasta finalizar: {target.label}")
+            snapshot = self.get_alerts_payload(include_processes=False)
+            self.bus.publish("alerts_updated", snapshot)
+            return {"watch": target.to_dict(), **snapshot}
+
+    def acknowledge_alert(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        opts = payload or {}
+        with self._lock:
+            return self._clear_active_alert_locked(
+                reason=str(opts.get("reason") or "Alerta reconocida y limpia en RAM"),
+                clear_history=bool(opts.get("clear_history", False)),
+                require_device=bool(opts.get("require_device", False)),
+            )
+
+    def trigger_notify_webhook(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Dispara una alerta en la capa `alert` (prioridad 300) desde `/api/notify` en RAM."""
+        if not isinstance(payload, dict):
+            raise ValueError("El cuerpo de /api/notify debe ser un objeto JSON.")
+
+        with self._lock:
+            if payload.get("clear") is True or str(payload.get("action", "")).lower() == "clear":
+                return self._clear_active_alert_locked(
+                    reason="Alerta limpiada via /api/notify",
+                    require_device=bool(payload.get("require_device", False)),
+                )
+
+            event_key = str(payload.get("event_key", "")).strip()
+            matched_rule: ProcessAlertRule | None = None
+            if event_key:
+                for rule in sorted(self._alert_rules, key=lambda r: r.priority, reverse=True):
+                    if rule.matches_webhook(event_key):
+                        matched_rule = rule
+                        break
+
+            sev = str(
+                payload.get("severity")
+                or (matched_rule.severity if matched_rule else "info")
+            ).strip().lower()
+            if sev not in VALID_SEVERITIES:
+                raise ValueError(f"Severidad invalida en /api/notify: {sev}")
+
+            title = str(
+                payload.get("title")
+                or (matched_rule.name if matched_rule else f"Notificacion ({event_key or sev.upper()})")
+            ).strip()
+            message = str(
+                payload.get("message")
+                or (f"Evento webhook '{event_key}'" if event_key else "Disparo directo /api/notify")
+            ).strip()
+
+            zone_colors: dict[str, list[int]] = {}
+            if matched_rule:
+                zone_colors = {k: list(v) for k, v in matched_rule.zone_colors.items()}
+            if isinstance(payload.get("zone_colors"), dict) and payload["zone_colors"]:
+                zone_colors = {}
+                for zname, raw_col in payload["zone_colors"].items():
+                    if zname not in LED_REGIONS:
+                        raise ValueError(f"Zona desconocida en /api/notify: {zname}")
+                    px = parse_color_input(raw_col)
+                    zone_colors[zname] = [px.r, px.g, px.b, px.a]
+            elif payload.get("zones") or payload.get("color"):
+                raw_zones = payload.get("zones") or ["f_row", "underglow"]
+                default_rgba = SEVERITY_DEFAULT_COLORS.get(sev, SEVERITY_DEFAULT_COLORS["info"])
+                px = (
+                    parse_color_input(payload["color"])
+                    if payload.get("color")
+                    else RgbaPixel(*default_rgba)
+                )
+                zone_colors = {}
+                for zname in raw_zones:
+                    if str(zname) not in LED_REGIONS:
+                        raise ValueError(f"Zona desconocida en /api/notify: {zname}")
+                    zone_colors[str(zname)] = [px.r, px.g, px.b, px.a]
+
+            led_indices = (
+                [validate_led_index(int(i)) for i in payload["led_indices"]]
+                if isinstance(payload.get("led_indices"), list)
+                else (list(matched_rule.led_indices) if matched_rule else [])
+            )
+            led_color: list[int] | None = None
+            if payload.get("led_color") is not None:
+                px_l = parse_color_input(payload["led_color"])
+                led_color = [px_l.r, px_l.g, px_l.b, px_l.a]
+            elif payload.get("color") is not None and led_indices:
+                px_l = parse_color_input(payload["color"])
+                led_color = [px_l.r, px_l.g, px_l.b, px_l.a]
+            elif matched_rule and matched_rule.led_color:
+                led_color = list(matched_rule.led_color)
+
+            ttl = int(
+                payload.get("ttl_seconds")
+                if payload.get("ttl_seconds") is not None
+                else (matched_rule.ttl_seconds if matched_rule else 0)
+            )
+            ttl = max(0, min(3600, ttl))
+            bmode = payload.get("brightness_mode") or (
+                matched_rule.brightness_mode if matched_rule else None
+            )
+            if bmode is not None and str(bmode).strip():
+                bmode = str(bmode).strip().upper()
+                if bmode not in {"ESTANDAR", "BOOST"}:
+                    raise ValueError(f"brightness_mode invalido: {bmode}")
+            else:
+                bmode = None
+
+            now = time.time()
+            evt = AlertEvent(
+                alert_id=self._process_monitor.next_alert_id("whk"),
+                rule_id=matched_rule.id if matched_rule else None,
+                source=str(payload.get("source") or "WEBHOOK").upper(),
+                trigger_type="webhook",
+                severity=sev,
+                title=title,
+                message=message,
+                process_name=str(payload.get("process_name", "")).strip(),
+                pid=int(payload.get("pid", 0) or 0),
+                hwnd=int(payload.get("hwnd", 0) or 0),
+                exit_code=int(payload["exit_code"]) if payload.get("exit_code") is not None else None,
+                zone_colors=zone_colors,
+                led_indices=led_indices,
+                led_color=led_color,
+                brightness_mode=bmode,
+                ttl_seconds=ttl,
+                auto_clear_on_focus=bool(
+                    payload.get(
+                        "auto_clear_on_focus",
+                        matched_rule.auto_clear_on_focus if matched_rule else False,
+                    )
+                ),
+                expires_epoch=(now + ttl) if ttl > 0 else None,
+            )
+            return self._activate_alert_locked(
+                evt,
+                require_device=bool(payload.get("require_device", False)),
+            )
+
+    def evaluate_alerts(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Evalua o simula reglas de procesos/dialogos en la capa `alert` en RAM."""
+        opts = payload or {}
+        action = str(opts.get("action", "poll")).strip().lower()
+        require_device = bool(opts.get("require_device", False))
+
+        with self._lock:
+            if action == "clear":
+                return self._clear_active_alert_locked(
+                    reason="Prueba de alerta limpiada en RAM",
+                    require_device=require_device,
+                )
+
+            if action == "test_rule":
+                if isinstance(opts.get("rule"), dict):
+                    rule = ProcessAlertRule.from_dict(opts["rule"])
+                else:
+                    target_id = str(opts.get("id", "")).strip()
+                    rule = next((r for r in self._alert_rules if r.id == target_id), None)
+                    if rule is None:
+                        raise ValueError(f"Regla de alerta no encontrada: {target_id}")
+                evt = self._process_monitor.build_event_from_rule(
+                    rule,
+                    source="TEST_RAM",
+                    title=f"Prueba RAM: {rule.name}",
+                    message=f"Previsualizacion de regla '{rule.id}' ({rule.trigger_type})",
+                    process_name=rule.process_match.split(",")[0].strip() if rule.process_match else "",
+                )
+                return self._activate_alert_locked(evt, require_device=require_device)
+
+            if action == "simulate_exit":
+                proc_name = str(opts.get("process_name", "blender.exe")).strip()
+                pid = int(opts.get("pid", 4242) or 4242)
+                exit_code = int(opts.get("exit_code", 0) or 0)
+                sorted_rules = sorted(
+                    (r for r in self._alert_rules if r.enabled),
+                    key=lambda r: r.priority,
+                    reverse=True,
+                )
+                matched_rule = next(
+                    (r for r in sorted_rules if r.matches_process_exit(proc_name, exit_code)),
+                    None,
+                )
+                if matched_rule is None:
+                    snapshot = self.get_alerts_payload(include_processes=False)
+                    return {"matched": False, "tx_packets": 0, **snapshot}
+                evt = self._process_monitor.build_event_from_rule(
+                    matched_rule,
+                    source="SIM_PROCESS_EXIT",
+                    title=f"{matched_rule.name}: {proc_name}",
+                    message=f"Proceso {proc_name} (PID {pid}) finalizo con codigo {exit_code}",
+                    process_name=proc_name,
+                    pid=pid,
+                    exit_code=exit_code,
+                )
+                res = self._activate_alert_locked(evt, require_device=require_device)
+                return {"matched": True, "matched_rule": matched_rule.to_dict(), **res}
+
+            if action == "simulate_dialog":
+                dlg = ActionDialogInfo(
+                    hwnd=int(opts.get("hwnd", 9001) or 9001),
+                    pid=int(opts.get("pid", 3100) or 3100),
+                    process_name=str(opts.get("process_name", "acad.exe")).strip().lower(),
+                    class_name=str(opts.get("class_name", "#32770")).strip(),
+                    window_title=str(opts.get("window_title", "Confirmar - Guardar cambios")).strip(),
+                    is_modal_or_dialog=bool(opts.get("is_modal_or_dialog", True)),
+                )
+                sorted_rules = sorted(
+                    (r for r in self._alert_rules if r.enabled and r.trigger_type == "action_required"),
+                    key=lambda r: r.priority,
+                    reverse=True,
+                )
+                matched_rule = next((r for r in sorted_rules if r.matches_action_dialog(dlg)), None)
+                if matched_rule is None:
+                    snapshot = self.get_alerts_payload(include_processes=False)
+                    return {"matched": False, "tx_packets": 0, **snapshot}
+                evt = self._process_monitor.build_event_from_rule(
+                    matched_rule,
+                    source="SIM_ACTION_REQUIRED",
+                    title=f"Accion requerida: {dlg.window_title[:48]}",
+                    message=f"Dialogo '{dlg.window_title}' en {dlg.process_name} (HWND {dlg.hwnd})",
+                    process_name=dlg.process_name,
+                    pid=dlg.pid,
+                    hwnd=dlg.hwnd,
+                )
+                res = self._activate_alert_locked(evt, require_device=require_device)
+                return {"matched": True, "matched_rule": matched_rule.to_dict(), **res}
+
+            fired = self._process_monitor.sample_once(
+                self._alert_rules,
+                active_alert=self._active_alert,
+            )
+            snapshot = self.get_alerts_payload(include_processes=False)
+            return {"fired_count": len(fired), **snapshot}
 
 
 class CtrlBridgeServer(ThreadingHTTPServer):
@@ -1697,6 +2223,7 @@ class CtrlBridgeServer(ThreadingHTTPServer):
         )
         self._poller_thread.start()
         self.state.start_window_monitor()
+        self.state.start_process_monitor()
 
     def _poll_loop(self) -> None:
         self.state.refresh_status(sync_pixels=True, emit_event=False)
@@ -1898,6 +2425,14 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if route == "/api/alerts":
+            include_procs = params.get("processes", ["1"])[0] not in ("0", "false", "no")
+            self._send_json(
+                HTTPStatus.OK,
+                self.server.state.get_alerts_payload(include_processes=include_procs),
+            )
+            return
+
         if route == "/api/events":
             self._handle_sse()
             return
@@ -1984,6 +2519,41 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
             if route == "/api/profiles/evaluate":
                 result = self.server.state.evaluate_foreground_window(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/notify":
+                result = self.server.state.trigger_notify_webhook(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/alerts/config":
+                result = self.server.state.update_alerts_config(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/alerts/rule":
+                result = self.server.state.save_alert_rule(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/alerts/delete":
+                result = self.server.state.delete_alert_rule(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/alerts/watch":
+                result = self.server.state.manage_process_watch(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/alerts/ack":
+                result = self.server.state.acknowledge_alert(body)
+                self._send_json(HTTPStatus.OK, result)
+                return
+
+            if route == "/api/alerts/evaluate":
+                result = self.server.state.evaluate_alerts(body)
                 self._send_json(HTTPStatus.OK, result)
                 return
 
