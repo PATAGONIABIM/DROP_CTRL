@@ -119,3 +119,4 @@ def load_config(env_path: Path | None = None) -> AppConfig:
         whatsapp_poll_seconds=poll_s,
         local_notify_token_set=bool(merged.get("LOCAL_NOTIFY_TOKEN", "")),
     )
+

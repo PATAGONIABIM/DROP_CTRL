@@ -87,8 +87,9 @@
 5. **[Herramientas del Entorno Verificadas en Etapa 0]**:
    - `scripts/test_env_config.py`: Valida `.gitignore` (`.env`), `.env.example`, rutas UF2 y rangos seguros de potencia sin exponer tokens.
    - `scripts/probe_xap_readonly.py`: Probado en vivo sin dependencias externas usando Win32 Overlapped HID (`ctypes`); detectó `Drop Inc. CTRL v2`, `XAP 0.3.0`, `QMK 0.20.8`, `119 LEDs`, `max_brightness=191`, `KeyboardCaps=0x1f` (confirmando ausencia de `RGBOverlay` hasta actualizar a `1.1.0`).
+   - `scripts/backup_keyboard_config.py`: Backup read-only completo ejecutado y guardado en `profiles/backup_ctrlv2_qmk_0_20_8_20261113_112539.json` (`8` capas × `87` teclas: `L0` 87 mapeadas, `L1` 23 mapeadas, `L2..L7` vacías + estado RGB global y por capa + `ConfigBlob`).
    - `scripts/flash_stock_1_1_0.py --check-only`: Confirmó presencia e integridad `SHA-256` (`ec2a7318...`) de `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` (`109,568 B`).
-   - `python -m graphify update .`: Operativo sobre Python (`83` nodos, `106` aristas, `8` comunidades generadas en `graphify-out/`).
+   - `python -m graphify update .`: Operativo sobre Python (`graphify-out/` sincronizado antes de push).
 
 ---
 
@@ -131,7 +132,7 @@
 | Etapa | Módulo / Componente | Archivo Estructura | Archivos Compartidos | Estado | Notas / Resultados |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Diagnóstico y Plan** | Ingeniería Inversa + Plan | `docs/PLAN_MAESTRO.md` | - | **COMPLETADO** | Auditoría completa `app.asar`, firmware `0.20.8`/`1.1.0`/`via`/`vial`, `IS31FL3733`, WinRT WhatsApp. |
-| **Etapa 0** | Bootstrap + Upgrade `1.1.0` | `src/config.py`, `scripts/*.py` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **EN PROGRESO** | Repo local, sonda XAP stdlib (`probe_xap_readonly.py`), test `.env` y verificador UF2 `1.1.0` validados en vivo + `graphify` OK. Pendiente flash físico (`Fn+LCtrl+Backspace`) y `git push` remoto. |
+| **Etapa 0** | Bootstrap + Backup + Repo Privado | `src/config.py`, `scripts/*.py`, `profiles/backup_ctrlv2_*.json` | `.gitignore`, `.env.example`, `docs/PLAN_MAESTRO.md` | **EN PROGRESO** | Repo privado `PATAGONIABIM/DROP_CTRL` en GitHub sincronizado + backup completo (`8x87` teclas + RGB + `ConfigBlob`) + sondas XAP validadas. Resta únicamente flasheo físico a `1.1.0` (`Fn+LCtrl+Backspace`). |
 | **Etapa 1** | Transporte HID/XAP | `src/xap_hid.py` | - | **PENDIENTE** | Driver `mi_02` en RAM y EEPROM. |
 | **Etapa 2** | Puente Local + Hub | `src/bridge_server.py`, `web/index.html` | `web/style.css`, `web/core.js` | **PENDIENTE** | Loopback HTTP/SSE + Editorial Barlow. |
 | **Etapa 3** | Editor 119-LEDs + Boost | `web/lighting.html`, `web/brightness.html`, `src/compositor.py` | `web/style.css`, `web/core.js` | **PENDIENTE** | Mapa interactivo + `255 PWM` + Power Guard. |
@@ -148,5 +149,6 @@
 - [x] Inicializar repositorio Git local en `d:\DROP_CTRL` (`main`), `.gitignore` y `.env.example`.
 - [x] Verificar `.env` / configuración con `scripts/test_env_config.py`.
 - [x] Validar lectura HID/XAP en vivo sin escrituras con `scripts/probe_xap_readonly.py`.
+- [x] Respaldar configuración actual de teclas, capas RGB y `ConfigBlob` (`scripts/backup_keyboard_config.py`).
+- [x] Crear repositorio privado `PATAGONIABIM/DROP_CTRL` en GitHub y sincronizar `main`.
 - [ ] Flashear `drop_ctrl_v2_stock_xap_enabled_1_1_0.uf2` vía `TinyUF2` (`CTRL_V2`) y confirmar `RGBOverlay` activo.
-- [ ] Configurar remoto GitHub y ejecutar `git push origin main` para cerrar Etapa 0.

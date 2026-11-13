@@ -69,19 +69,6 @@
       "source_location": "L29"
     },
     {
-      "id": "scripts_probe_xap_readonly_overlapped",
-      "label": "OVERLAPPED",
-      "_callable": true,
-      "_callable_class": true,
-      "_origin": "ast",
-      "community": 4,
-      "community_name": "WinXapChannel",
-      "file_type": "code",
-      "norm_label": "overlapped",
-      "source_file": "scripts/probe_xap_readonly.py",
-      "source_location": "L93"
-    },
-    {
       "id": "scripts_probe_xap_readonly_winxapchannel",
       "label": "WinXapChannel",
       "_callable": true,
@@ -93,6 +80,19 @@
       "norm_label": "winxapchannel",
       "source_file": "scripts/probe_xap_readonly.py",
       "source_location": "L261"
+    },
+    {
+      "id": "scripts_probe_xap_readonly_overlapped",
+      "label": "OVERLAPPED",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "community": 6,
+      "community_name": "._io_overlapped",
+      "file_type": "code",
+      "norm_label": "overlapped",
+      "source_file": "scripts/probe_xap_readonly.py",
+      "source_location": "L93"
     },
     {
       "id": "scripts_probe_xap_readonly_collect_telemetry",
@@ -119,18 +119,6 @@
       "source_location": "L187"
     },
     {
-      "id": "scripts_probe_xap_readonly_format_qmk_version",
-      "label": "format_qmk_version()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 0,
-      "community_name": "probe_xap_readonly.py",
-      "file_type": "code",
-      "norm_label": "format_qmk_version()",
-      "source_file": "scripts/probe_xap_readonly.py",
-      "source_location": "L355"
-    },
-    {
       "id": "scripts_probe_xap_readonly_main",
       "label": "main()",
       "_callable": true,
@@ -143,16 +131,40 @@
       "source_location": "L514"
     },
     {
-      "id": "scripts_probe_xap_readonly_read_config_blob",
-      "label": "read_config_blob()",
+      "id": "scripts_flash_stock_1_1_0_find_uf2_drive",
+      "label": "find_uf2_drive()",
       "_callable": true,
       "_origin": "ast",
-      "community": 0,
-      "community_name": "probe_xap_readonly.py",
+      "community": 3,
+      "community_name": "load_config",
       "file_type": "code",
-      "norm_label": "read_config_blob()",
-      "source_file": "scripts/probe_xap_readonly.py",
-      "source_location": "L361"
+      "norm_label": "find_uf2_drive()",
+      "source_file": "scripts/flash_stock_1_1_0.py",
+      "source_location": "L32"
+    },
+    {
+      "id": "scripts_flash_stock_1_1_0_main",
+      "label": "main()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 3,
+      "community_name": "load_config",
+      "file_type": "code",
+      "norm_label": "main()",
+      "source_file": "scripts/flash_stock_1_1_0.py",
+      "source_location": "L53"
+    },
+    {
+      "id": "scripts_flash_stock_1_1_0_sha256_file",
+      "label": "sha256_file()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 3,
+      "community_name": "load_config",
+      "file_type": "code",
+      "norm_label": "sha256_file()",
+      "source_file": "scripts/flash_stock_1_1_0.py",
+      "source_location": "L24"
     },
     {
       "id": "scripts_test_env_config_main",
@@ -201,6 +213,66 @@
       "norm_label": "_parse_int()",
       "source_file": "src/config.py",
       "source_location": "L61"
+    },
+    {
+      "id": "scripts_backup_keyboard_config_capture_full_backup",
+      "label": "capture_full_backup()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "code",
+      "norm_label": "capture_full_backup()",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L81"
+    },
+    {
+      "id": "scripts_backup_keyboard_config_describe_keycode",
+      "label": "describe_keycode()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "code",
+      "norm_label": "describe_keycode()",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L60"
+    },
+    {
+      "id": "scripts_backup_keyboard_config_main",
+      "label": "main()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "code",
+      "norm_label": "main()",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L218"
+    },
+    {
+      "id": "scripts_probe_xap_readonly_format_qmk_version",
+      "label": "format_qmk_version()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "code",
+      "norm_label": "format_qmk_version()",
+      "source_file": "scripts/probe_xap_readonly.py",
+      "source_location": "L355"
+    },
+    {
+      "id": "scripts_probe_xap_readonly_read_config_blob",
+      "label": "read_config_blob()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "code",
+      "norm_label": "read_config_blob()",
+      "source_file": "scripts/probe_xap_readonly.py",
+      "source_location": "L361"
     },
     {
       "id": "scripts_probe_xap_readonly_winxapchannel_close",
@@ -255,8 +327,8 @@
       "label": "._io_overlapped()",
       "_callable": true,
       "_origin": "ast",
-      "community": 4,
-      "community_name": "WinXapChannel",
+      "community": 6,
+      "community_name": "._io_overlapped",
       "file_type": "code",
       "norm_label": "._io_overlapped()",
       "source_file": "scripts/probe_xap_readonly.py",
@@ -267,48 +339,12 @@
       "label": ".query()",
       "_callable": true,
       "_origin": "ast",
-      "community": 4,
-      "community_name": "WinXapChannel",
+      "community": 6,
+      "community_name": "._io_overlapped",
       "file_type": "code",
       "norm_label": ".query()",
       "source_file": "scripts/probe_xap_readonly.py",
       "source_location": "L324"
-    },
-    {
-      "id": "scripts_flash_stock_1_1_0_find_uf2_drive",
-      "label": "find_uf2_drive()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
-      "file_type": "code",
-      "norm_label": "find_uf2_drive()",
-      "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L32"
-    },
-    {
-      "id": "scripts_flash_stock_1_1_0_main",
-      "label": "main()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
-      "file_type": "code",
-      "norm_label": "main()",
-      "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L53"
-    },
-    {
-      "id": "scripts_flash_stock_1_1_0_sha256_file",
-      "label": "sha256_file()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
-      "file_type": "code",
-      "norm_label": "sha256_file()",
-      "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L24"
     },
     {
       "id": "scripts_probe_xap_readonly",
@@ -342,28 +378,6 @@
       "norm_label": "lista todas las interfaces hid de drop presentes en windows.",
       "source_file": "scripts/probe_xap_readonly.py",
       "source_location": "L188"
-    },
-    {
-      "id": "scripts_probe_xap_readonly_rationale_356",
-      "label": "Replica el formateador de Drop Configurator sobre el uint32 BCD little-endian.",
-      "_origin": "ast",
-      "community": 0,
-      "community_name": "probe_xap_readonly.py",
-      "file_type": "rationale",
-      "norm_label": "replica el formateador de drop configurator sobre el uint32 bcd little-endian.",
-      "source_file": "scripts/probe_xap_readonly.py",
-      "source_location": "L356"
-    },
-    {
-      "id": "scripts_probe_xap_readonly_rationale_362",
-      "label": "Descarga y descomprime el JSON ConfigBlob desde QMK XAP (0x01, 0x05/0x06).",
-      "_origin": "ast",
-      "community": 0,
-      "community_name": "probe_xap_readonly.py",
-      "file_type": "rationale",
-      "norm_label": "descarga y descomprime el json configblob desde qmk xap (0x01, 0x05/0x06).",
-      "source_file": "scripts/probe_xap_readonly.py",
-      "source_location": "L362"
     },
     {
       "id": "scripts_probe_xap_readonly_rationale_387",
@@ -458,7 +472,7 @@
       "node_kind": "heading",
       "norm_label": "3. sistema de diseno editorial monocromatico (reglas para `web/style.css`)",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L95"
+      "source_location": "L96"
     },
     {
       "id": "docs_plan_maestro_4_plan_de_trabajo_en_etapas",
@@ -470,7 +484,7 @@
       "node_kind": "heading",
       "norm_label": "4. plan de trabajo en etapas",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L115"
+      "source_location": "L116"
     },
     {
       "id": "docs_plan_maestro_5_bit\u00e1cora_de_progreso",
@@ -482,7 +496,7 @@
       "node_kind": "heading",
       "norm_label": "5. bitacora de progreso",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L129"
+      "source_location": "L130"
     },
     {
       "id": "docs_plan_maestro_caracter\u00edsticas_y_especificaciones_de_la_aplicaci\u00f3n",
@@ -506,7 +520,7 @@
       "node_kind": "heading",
       "norm_label": "control de tareas detallado:",
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L146"
+      "source_location": "L147"
     },
     {
       "id": "docs_plan_maestro_descripci\u00f3n_del_proyecto_y_arquitectura",
@@ -689,6 +703,28 @@
       "source_location": "L1"
     },
     {
+      "id": "scripts_flash_stock_1_1_0",
+      "label": "flash_stock_1_1_0.py",
+      "_origin": "ast",
+      "community": 3,
+      "community_name": "load_config",
+      "file_type": "code",
+      "norm_label": "flash_stock_1_1_0.py",
+      "source_file": "scripts/flash_stock_1_1_0.py",
+      "source_location": "L1"
+    },
+    {
+      "id": "scripts_flash_stock_1_1_0_py_path",
+      "label": "Path",
+      "_origin": "ast",
+      "community": 3,
+      "community_name": "load_config",
+      "file_type": "code",
+      "norm_label": "path",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "scripts_test_env_config",
       "label": "test_env_config.py",
       "_origin": "ast",
@@ -720,6 +756,28 @@
       "norm_label": "path",
       "source_file": "",
       "source_location": ""
+    },
+    {
+      "id": "scripts_flash_stock_1_1_0_rationale_1",
+      "label": "Actualizador seguro TinyUF2 para flashear firmware oficial 1.1.0 con RGBOverlay.",
+      "_origin": "ast",
+      "community": 3,
+      "community_name": "load_config",
+      "file_type": "rationale",
+      "norm_label": "actualizador seguro tinyuf2 para flashear firmware oficial 1.1.0 con rgboverlay.",
+      "source_file": "scripts/flash_stock_1_1_0.py",
+      "source_location": "L1"
+    },
+    {
+      "id": "scripts_flash_stock_1_1_0_rationale_33",
+      "label": "Busca la unidad montada por TinyUF2 verificando etiqueta de volumen e\u2026",
+      "_origin": "ast",
+      "community": 3,
+      "community_name": "load_config",
+      "file_type": "rationale",
+      "norm_label": "busca la unidad montada por tinyuf2 verificando etiqueta de volumen e...",
+      "source_file": "scripts/flash_stock_1_1_0.py",
+      "source_location": "L33"
     },
     {
       "id": "scripts_test_env_config_rationale_1",
@@ -777,15 +835,48 @@
       "source_location": "L68"
     },
     {
-      "id": "array",
-      "label": "Array",
+      "id": "scripts_backup_keyboard_config",
+      "label": "backup_keyboard_config.py",
       "_origin": "ast",
       "community": 4,
       "community_name": "WinXapChannel",
       "file_type": "code",
-      "norm_label": "array",
-      "source_file": "",
-      "source_location": ""
+      "norm_label": "backup_keyboard_config.py",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L1"
+    },
+    {
+      "id": "scripts_backup_keyboard_config_rationale_1",
+      "label": "Backup completo read-only de keymap (todas las capas), RGB y ConfigBlob del\u2026",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "rationale",
+      "norm_label": "backup completo read-only de keymap (todas las capas), rgb y configblob del...",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L1"
+    },
+    {
+      "id": "scripts_backup_keyboard_config_rationale_61",
+      "label": "Devuelve etiqueta legible aproximada junto al codigo hex QMK.",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "rationale",
+      "norm_label": "devuelve etiqueta legible aproximada junto al codigo hex qmk.",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L61"
+    },
+    {
+      "id": "scripts_backup_keyboard_config_rationale_82",
+      "label": "Lee por XAP toda la configuracion viva del teclado sin modificar RAM ni EEPROM.",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "rationale",
+      "norm_label": "lee por xap toda la configuracion viva del teclado sin modificar ram ni eeprom.",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L82"
     },
     {
       "id": "scripts_probe_xap_readonly_rationale_262",
@@ -799,15 +890,26 @@
       "source_location": "L262"
     },
     {
-      "id": "scripts_probe_xap_readonly_rationale_325",
-      "label": "Envia una trama XAP y devuelve (status, payload) verificando token BE.",
+      "id": "scripts_probe_xap_readonly_rationale_356",
+      "label": "Replica el formateador de Drop Configurator sobre el uint32 BCD little-endian.",
       "_origin": "ast",
       "community": 4,
       "community_name": "WinXapChannel",
       "file_type": "rationale",
-      "norm_label": "envia una trama xap y devuelve (status, payload) verificando token be.",
+      "norm_label": "replica el formateador de drop configurator sobre el uint32 bcd little-endian.",
       "source_file": "scripts/probe_xap_readonly.py",
-      "source_location": "L325"
+      "source_location": "L356"
+    },
+    {
+      "id": "scripts_probe_xap_readonly_rationale_362",
+      "label": "Descarga y descomprime el JSON ConfigBlob desde QMK XAP (0x01, 0x05/0x06).",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "WinXapChannel",
+      "file_type": "rationale",
+      "norm_label": "descarga y descomprime el json configblob desde qmk xap (0x01, 0x05/0x06).",
+      "source_file": "scripts/probe_xap_readonly.py",
+      "source_location": "L362"
     },
     {
       "id": "docs_plantilla_4_plan_de_trabajo_en_etapas",
@@ -918,48 +1020,26 @@
       "source_location": "L256"
     },
     {
-      "id": "scripts_flash_stock_1_1_0",
-      "label": "flash_stock_1_1_0.py",
+      "id": "array",
+      "label": "Array",
       "_origin": "ast",
       "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
+      "community_name": "._io_overlapped",
       "file_type": "code",
-      "norm_label": "flash_stock_1_1_0.py",
-      "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L1"
-    },
-    {
-      "id": "scripts_flash_stock_1_1_0_py_path",
-      "label": "Path",
-      "_origin": "ast",
-      "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
-      "file_type": "code",
-      "norm_label": "path",
+      "norm_label": "array",
       "source_file": "",
       "source_location": ""
     },
     {
-      "id": "scripts_flash_stock_1_1_0_rationale_1",
-      "label": "Actualizador seguro TinyUF2 para flashear firmware oficial 1.1.0 con RGBOverlay.",
+      "id": "scripts_probe_xap_readonly_rationale_325",
+      "label": "Envia una trama XAP y devuelve (status, payload) verificando token BE.",
       "_origin": "ast",
       "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
+      "community_name": "._io_overlapped",
       "file_type": "rationale",
-      "norm_label": "actualizador seguro tinyuf2 para flashear firmware oficial 1.1.0 con rgboverlay.",
-      "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L1"
-    },
-    {
-      "id": "scripts_flash_stock_1_1_0_rationale_33",
-      "label": "Busca la unidad montada por TinyUF2 verificando etiqueta de volumen e\u2026",
-      "_origin": "ast",
-      "community": 6,
-      "community_name": "flash_stock_1_1_0.py",
-      "file_type": "rationale",
-      "norm_label": "busca la unidad montada por tinyuf2 verificando etiqueta de volumen e...",
-      "source_file": "scripts/flash_stock_1_1_0.py",
-      "source_location": "L33"
+      "norm_label": "envia una trama xap y devuelve (status, payload) verificando token be.",
+      "source_file": "scripts/probe_xap_readonly.py",
+      "source_location": "L325"
     },
     {
       "id": "src_init",
@@ -985,6 +1065,78 @@
     }
   ],
   "links": [
+    {
+      "source": "scripts_backup_keyboard_config_capture_full_backup",
+      "target": "scripts_probe_xap_readonly_read_config_blob",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L101",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_capture_full_backup",
+      "target": "scripts_backup_keyboard_config_describe_keycode",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L130",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_capture_full_backup",
+      "target": "scripts_probe_xap_readonly_format_qmk_version",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L204",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_capture_full_backup",
+      "target": "scripts_probe_xap_readonly_enumerate_drop_hid_interfaces",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L83",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_capture_full_backup",
+      "target": "scripts_probe_xap_readonly_winxapchannel",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L97",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_main",
+      "target": "scripts_backup_keyboard_config_capture_full_backup",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L223",
+      "weight": 1.0
+    },
     {
       "source": "scripts_flash_stock_1_1_0_find_uf2_drive",
       "target": "scripts_flash_stock_1_1_0_py_path",
@@ -1250,6 +1402,54 @@
       "weight": 1.0
     },
     {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_probe_xap_readonly_enumerate_drop_hid_interfaces",
+      "relation": "imports",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L16",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_probe_xap_readonly_format_qmk_version",
+      "relation": "imports",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L16",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_probe_xap_readonly_read_config_blob",
+      "relation": "imports",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L16",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_probe_xap_readonly_winxapchannel",
+      "relation": "imports",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L16",
+      "weight": 1.0
+    },
+    {
       "source": "scripts_flash_stock_1_1_0",
       "target": "scripts_probe_xap_readonly_collect_telemetry",
       "relation": "imports",
@@ -1283,6 +1483,30 @@
       "context": "import",
       "source_file": "scripts/test_env_config.py",
       "source_location": "L10",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_probe_xap_readonly",
+      "relation": "imports_from",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L16",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "src_config",
+      "relation": "imports_from",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "import",
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L22",
       "weight": 1.0
     },
     {
@@ -1433,7 +1657,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L146",
+      "source_location": "L147",
       "weight": 1.0
     },
     {
@@ -1455,7 +1679,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L115",
+      "source_location": "L116",
       "weight": 1.0
     },
     {
@@ -1466,7 +1690,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L129",
+      "source_location": "L130",
       "weight": 1.0
     },
     {
@@ -1510,7 +1734,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "docs/PLAN_MAESTRO.md",
-      "source_location": "L95",
+      "source_location": "L96",
       "weight": 1.0
     },
     {
@@ -1742,6 +1966,39 @@
       "confidence_score": 1.0,
       "source_file": "docs/plantilla.md",
       "source_location": "L84",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_backup_keyboard_config_main",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L218",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_backup_keyboard_config_describe_keycode",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L60",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config",
+      "target": "scripts_backup_keyboard_config_capture_full_backup",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L81",
       "weight": 1.0
     },
     {
@@ -2020,6 +2277,39 @@
       "weight": 1.0
     },
     {
+      "source": "scripts_backup_keyboard_config_rationale_1",
+      "target": "scripts_backup_keyboard_config",
+      "relation": "rationale_for",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L1",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_rationale_61",
+      "target": "scripts_backup_keyboard_config_describe_keycode",
+      "relation": "rationale_for",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L61",
+      "weight": 1.0
+    },
+    {
+      "source": "scripts_backup_keyboard_config_rationale_82",
+      "target": "scripts_backup_keyboard_config_capture_full_backup",
+      "relation": "rationale_for",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "scripts/backup_keyboard_config.py",
+      "source_location": "L82",
+      "weight": 1.0
+    },
+    {
       "source": "scripts_flash_stock_1_1_0_rationale_1",
       "target": "scripts_flash_stock_1_1_0",
       "relation": "rationale_for",
@@ -2185,5 +2475,6 @@
       "weight": 1.0
     }
   ],
-  "hyperedges": []
+  "hyperedges": [],
+  "built_at_commit": "6638d06756a91934ebd874571e3ea7de9712fc3c"
 }

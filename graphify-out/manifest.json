@@ -1,44 +1,56 @@
 {
   "scripts/flash_stock_1_1_0.py": {
-    "mtime": 1794579581.0867352,
-    "seen": 1794579599.3273838,
-    "ast_hash": "6de5c8f73354ab6e84e317a6c215d578",
+    "mtime": 1794579796.9914825,
+    "seen": 1794579991.1978278,
+    "ast_hash": "1edc8d750844b9a89c88b8901e71fe80",
     "semantic_hash": ""
   },
   "scripts/probe_xap_readonly.py": {
-    "mtime": 1794579664.3909454,
-    "seen": 1794579676.4719338,
+    "mtime": 1794579797.1063511,
+    "seen": 1794579991.1978278,
     "ast_hash": "d0334937f7fc2b9256b4d8fe0127b9bd",
     "semantic_hash": ""
   },
   "scripts/test_env_config.py": {
-    "mtime": 1794579576.724223,
-    "seen": 1794579599.3273838,
-    "ast_hash": "b0bfff120a4a85607cdd457cb24df54d",
+    "mtime": 1794579746.5181632,
+    "seen": 1794579991.1978278,
+    "ast_hash": "f55e4d3b94930ffa6180de334b030142",
     "semantic_hash": ""
   },
   "src/__init__.py": {
-    "mtime": 1794579519.0287127,
-    "seen": 1794579599.3273838,
-    "ast_hash": "f25feb9855de60e3a4c0de5268ade8b8",
+    "mtime": 1794579746.5860162,
+    "seen": 1794579991.1978278,
+    "ast_hash": "96d8472fefcca019f10872e42b6e55fe",
     "semantic_hash": ""
   },
   "src/config.py": {
-    "mtime": 1794579520.6511803,
-    "seen": 1794579599.3273838,
-    "ast_hash": "0d8375ba7aa643030d52a9d1cf91d70c",
+    "mtime": 1794579746.691822,
+    "seen": 1794579991.1978278,
+    "ast_hash": "84d526b2ccd26a5cdec57af1ae2f76d1",
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794579711.0190916,
-    "seen": 1794579722.5367877,
-    "ast_hash": "d9d568a11d22174849e1ab7bc6a4de14",
+    "mtime": 1794579972.1824474,
+    "seen": 1794579991.1978278,
+    "ast_hash": "50dcb0a7e56661e6196a947b223a83c4",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
     "mtime": 1793475675.5141983,
     "seen": 1794579599.3273838,
     "ast_hash": "cc4689e101b854918f7a87aef22a45f6",
+    "semantic_hash": ""
+  },
+  "profiles/backup_ctrlv2_qmk_0_20_8_20261113_112539.json": {
+    "mtime": 1794579939.1832616,
+    "seen": 1794579991.1978278,
+    "ast_hash": "53ab49ad0687a1e6cb919f1d5c1495c0",
+    "semantic_hash": ""
+  },
+  "scripts/backup_keyboard_config.py": {
+    "mtime": 1794579926.854019,
+    "seen": 1794579991.1978278,
+    "ast_hash": "93bd61ddc8bdec66a86196232a849e32",
     "semantic_hash": ""
   }
 }
