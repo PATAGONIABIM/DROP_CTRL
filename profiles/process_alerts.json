@@ -1,0 +1,151 @@
+{
+  "schema": "ctrl_studio.process_alerts.v1",
+  "updated_utc": "2026-11-13T16:42:33.369742+00:00",
+  "auto_enabled": false,
+  "rules": [
+    {
+      "id": "render_build_done",
+      "name": "Render / Compilacion Finalizada (OK)",
+      "enabled": true,
+      "priority": 320,
+      "trigger_type": "process_exit",
+      "process_match": "blender.exe,ffmpeg.exe,handbrakecli.exe,7z.exe,robocopy.exe",
+      "title_contains": "",
+      "event_key": "",
+      "exit_code_filter": "zero",
+      "severity": "success",
+      "zone_colors": {
+        "f_row": [
+          0,
+          230,
+          118,
+          255
+        ],
+        "underglow": [
+          0,
+          230,
+          118,
+          255
+        ]
+      },
+      "led_indices": [],
+      "led_color": null,
+      "brightness_mode": "BOOST",
+      "ttl_seconds": 0,
+      "auto_clear_on_focus": false
+    },
+    {
+      "id": "cli_process_failed",
+      "name": "Fallo en Proceso o Build (Exit != 0)",
+      "enabled": true,
+      "priority": 360,
+      "trigger_type": "process_exit",
+      "process_match": "blender.exe,ffmpeg.exe,pytest.exe,cargo.exe,npm.cmd",
+      "title_contains": "",
+      "event_key": "",
+      "exit_code_filter": "nonzero",
+      "severity": "error",
+      "zone_colors": {
+        "f_row": [
+          255,
+          59,
+          48,
+          255
+        ],
+        "underglow": [
+          255,
+          59,
+          48,
+          255
+        ]
+      },
+      "led_indices": [
+        0
+      ],
+      "led_color": [
+        255,
+        59,
+        48,
+        255
+      ],
+      "brightness_mode": "BOOST",
+      "ttl_seconds": 0,
+      "auto_clear_on_focus": false
+    },
+    {
+      "id": "modal_action_required",
+      "name": "Dialogo / Accion Requerida del Usuario",
+      "enabled": true,
+      "priority": 350,
+      "trigger_type": "action_required",
+      "process_match": "*",
+      "title_contains": "Confirmar|Guardar cambios|Error|Advertencia|Action Required|Reintentar|Sobrescribir",
+      "event_key": "",
+      "exit_code_filter": "any",
+      "severity": "action_required",
+      "zone_colors": {
+        "f_row": [
+          255,
+          165,
+          0,
+          255
+        ],
+        "indicators": [
+          255,
+          59,
+          48,
+          255
+        ],
+        "underglow": [
+          255,
+          165,
+          0,
+          255
+        ]
+      },
+      "led_indices": [
+        0
+      ],
+      "led_color": [
+        255,
+        59,
+        48,
+        255
+      ],
+      "brightness_mode": "BOOST",
+      "ttl_seconds": 0,
+      "auto_clear_on_focus": true
+    },
+    {
+      "id": "webhook_task_done",
+      "name": "Webhook Externo (/api/notify task_done)",
+      "enabled": true,
+      "priority": 340,
+      "trigger_type": "webhook",
+      "process_match": "",
+      "title_contains": "",
+      "event_key": "task_done",
+      "exit_code_filter": "any",
+      "severity": "info",
+      "zone_colors": {
+        "f_row": [
+          0,
+          220,
+          255,
+          255
+        ],
+        "underglow": [
+          0,
+          230,
+          118,
+          255
+        ]
+      },
+      "led_indices": [],
+      "led_color": null,
+      "brightness_mode": "BOOST",
+      "ttl_seconds": 30,
+      "auto_clear_on_focus": false
+    }
+  ]
+}

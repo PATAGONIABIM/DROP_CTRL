@@ -1,0 +1,35 @@
+{
+  "schema": "ctrl_studio.whatsapp_config.v1",
+  "updated_utc": "2026-11-14T03:20:03.177271+00:00",
+  "auto_enabled": true,
+  "backend_mode": "auto",
+  "aumid": "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App",
+  "include_any_whatsapp": true,
+  "poll_interval_s": 1.5,
+  "auto_clear_on_focus": true,
+  "ttl_seconds": 0,
+  "brightness_mode": "BOOST",
+  "zone_colors": {
+    "underglow": [
+      2,
+      102,
+      0,
+      255
+    ],
+    "f_row": [
+      2,
+      102,
+      0,
+      255
+    ]
+  },
+  "led_indices": [],
+  "led_color": null,
+  "animation": {
+    "effect": "fade_in_out",
+    "period_ms": 1400,
+    "min_alpha": 0,
+    "curve": "sine",
+    "repeat_count": 0
+  }
+}
