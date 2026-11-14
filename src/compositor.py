@@ -47,7 +47,11 @@ _ANIMATION_TIMING_FLOAT_FIELDS: tuple[str, ...] = (
     "fade_in_ms",
     "hold_ms",
     "fade_out_ms",
+    "edge_ms",
+    "attack_ms",
     "speed",
+    "ripple_speed_px_s",
+    "ripple_width_px",
 )
 
 
@@ -145,22 +149,41 @@ def _validate_non_negative_number(
     name: str,
     *,
     integer_only: bool = False,
+    minimum: float = 0.0,
+    strictly_positive: bool = False,
 ) -> int | float:
     if isinstance(raw, bool):
         raise ValueError(f"{name} invalido (bool): {raw}")
     try:
         num = float(raw)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{name} numerico invalido: {raw!r}") from exc
-    if not math.isfinite(num) or num < 0.0:
-        raise ValueError(f"{name} debe ser un numero finito >= 0: {raw!r}")
+    if not math.isfinite(num) or num < minimum or (strictly_positive and num <= 0.0):
+        op = ">" if strictly_positive and minimum == 0.0 else ">="
+        bound = 0 if strictly_positive and minimum == 0.0 else minimum
+        raise ValueError(f"{name} debe ser un numero finito {op} {bound}: {raw!r}")
     if integer_only:
         if not num.is_integer():
-            raise ValueError(f"{name} debe ser entero >= 0: {raw!r}")
+            raise ValueError(f"{name} debe ser entero >= {int(minimum)}: {raw!r}")
         return int(num)
     if isinstance(raw, int):
         return raw
     return 0.0 if num == 0.0 else num
+
+
+def _timing_bounds_for_field(field_name: str, effect: str) -> tuple[float, bool]:
+    """Devuelve `(minimum, strictly_positive)` para un campo temporal segun `effect`."""
+    if field_name == "period_ms":
+        return (20.0 if effect == "color_shift" else 10.0, False)
+    if field_name in ("on_ms", "off_ms"):
+        return (10.0, False)
+    if field_name == "fade_out_ms":
+        return (10.0 if effect == "touch_reactive" else 0.0, False)
+    if field_name == "speed":
+        return (0.0, True)
+    if field_name in ("ripple_speed_px_s", "ripple_width_px"):
+        return (1.0, False) if effect == "touch_reactive" else (0.0, True)
+    return (0.0, False)
 
 
 def _clone_spec_value(value: Any) -> Any:
@@ -173,14 +196,20 @@ def _clone_spec_value(value: Any) -> Any:
     return copy.copy(value)
 
 
-def _normalize_animation_timing_fields(target: dict[str, Any]) -> None:
+def _normalize_animation_timing_fields(target: dict[str, Any], *, effect: str) -> None:
     for field_name in _ANIMATION_TIMING_FLOAT_FIELDS:
         if field_name in target:
             val = target[field_name]
             if val is None:
                 target.pop(field_name)
             else:
-                target[field_name] = _validate_non_negative_number(val, field_name)
+                minimum, strictly_positive = _timing_bounds_for_field(field_name, effect)
+                target[field_name] = _validate_non_negative_number(
+                    val,
+                    field_name,
+                    minimum=minimum,
+                    strictly_positive=strictly_positive,
+                )
     if "repeat_count" in target:
         val = target["repeat_count"]
         if val is None:
@@ -224,13 +253,13 @@ def normalize_rule_animation_spec(raw: Any) -> dict[str, Any] | None:
                 raise ValueError(f"blend_mode invalido en animation: {raw_blend!r}")
             normalized["blend_mode"] = blend_mode
 
-    _normalize_animation_timing_fields(normalized)
+    _normalize_animation_timing_fields(normalized, effect=effect)
     raw_params = normalized.get("params")
     if raw_params is not None:
         if not isinstance(raw_params, Mapping):
             raise ValueError("El subcampo 'animation.params' debe ser un objeto JSON.")
         params_copy = dict(raw_params)
-        _normalize_animation_timing_fields(params_copy)
+        _normalize_animation_timing_fields(params_copy, effect=effect)
         normalized["params"] = params_copy
 
     return normalized

@@ -174,22 +174,25 @@ def run_smoke(hold_s: float = 0.25) -> int:
         return 1
 
     with tempfile.TemporaryDirectory() as tmp_dir:
-        state = BridgeState(
-            profiles_dir=Path(tmp_dir),
-            client_factory=lambda: _AuditedCtrlClient(stats=audit_stats),
-        )
-        server = CtrlBridgeServer(
-            state,
-            host="127.0.0.1",
-            port=0,
-            auth_token="",
-            poll_interval_s=0.0,
-        )
-        port = server.server_port
-        thread = threading.Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-
+        state: BridgeState | None = None
+        server: CtrlBridgeServer | None = None
+        thread: threading.Thread | None = None
         try:
+            state = BridgeState(
+                profiles_dir=Path(tmp_dir),
+                client_factory=lambda: _AuditedCtrlClient(stats=audit_stats),
+            )
+            server = CtrlBridgeServer(
+                state,
+                host="127.0.0.1",
+                port=0,
+                auth_token="",
+                poll_interval_s=0.0,
+            )
+            port = server.server_port
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+
             health = http_get_json(port, "/api/health")
             assert health.get("status") == "ok", f"/api/health inesperado: {health}"
 
@@ -430,10 +433,13 @@ def run_smoke(hold_s: float = 0.25) -> int:
             )
             return 0
         finally:
-            server.shutdown()
-            server.server_close()
-            state.close()
-            if thread.is_alive():
+            if server is not None:
+                if thread is not None and thread.is_alive():
+                    server.shutdown()
+                server.server_close()
+            if state is not None:
+                state.close()
+            if thread is not None and thread.is_alive():
                 thread.join(timeout=2.0)
 
             restore_stats = _LiveXapAuditStats()

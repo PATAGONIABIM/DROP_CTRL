@@ -32,6 +32,7 @@ from src.animations import (  # noqa: E402
     VolumeSample,
     blend_animation_pixel,
     built_in_animation_presets,
+    eval_color_shift,
     interpolate_rgba,
     load_animations_store,
     resolve_target_leds,
@@ -754,6 +755,144 @@ class TestAnimationEngineExtended(unittest.TestCase):
                 target.write_text(bad_text, encoding="utf-8")
                 with self.assertRaises(ValueError):
                     load_animations_store(root)
+
+    def test_color_shift_palette_honors_alpha_and_is_track_active(self) -> None:
+        # color_shift sync_palette y spatial_wave deben respetar params["alpha"]
+        sync_half = AnimationTrack(
+            id="cs_sync_half",
+            name="Sync Half Alpha",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[0],
+            effect="color_shift",
+            params={
+                "submode": "sync_palette",
+                "colors": [[200, 100, 50, 255], [0, 100, 200, 255]],
+                "period_ms": 1000,
+                "alpha": 128,
+            },
+        )
+        px_half, active_half = eval_color_shift(sync_half, 0.0, 0.0)
+        self.assertTrue(active_half)
+        self.assertEqual(px_half[0], RgbaPixel(200, 100, 50, 128))
+
+        sync_single = AnimationTrack(
+            id="cs_sync_single",
+            name="Sync Single Color Alpha",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[0],
+            effect="color_shift",
+            params={
+                "submode": "sync_palette",
+                "colors": [[200, 100, 50, 200]],
+                "period_ms": 1000,
+                "alpha": 128,
+            },
+        )
+        px_single, _ = eval_color_shift(sync_single, 0.0, 0.0)
+        self.assertEqual(px_single[0], RgbaPixel(200, 100, 50, 100))
+
+        sync_zero = AnimationTrack(
+            id="cs_sync_zero",
+            name="Sync Zero Alpha",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[0],
+            effect="color_shift",
+            params={
+                "submode": "sync_palette",
+                "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "period_ms": 1000,
+                "alpha": 0,
+            },
+        )
+        px_zero, active_zero = eval_color_shift(sync_zero, 0.0, 0.25)
+        self.assertTrue(active_zero)
+        self.assertEqual(px_zero[0], RgbaPixel.transparent())
+
+        wave_half = AnimationTrack(
+            id="cs_wave_half",
+            name="Wave Half Alpha",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="custom_order",
+            leds=[1, 6, 12],
+            effect="color_shift",
+            params={
+                "submode": "spatial_wave",
+                "axis": "order",
+                "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "period_ms": 1000,
+                "alpha": 128,
+            },
+        )
+        wave_px, wave_active = eval_color_shift(wave_half, 0.0, 0.1)
+        self.assertTrue(wave_active)
+        for idx in (1, 6, 12):
+            self.assertEqual(wave_px[idx].a, 128)
+        self.assertNotEqual(wave_px[1], wave_px[6])
+
+        wave_zero = AnimationTrack(
+            id="cs_wave_zero",
+            name="Wave Zero Alpha",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="custom_order",
+            leds=[1, 6, 12],
+            effect="color_shift",
+            params={
+                "submode": "spatial_wave",
+                "axis": "order",
+                "colors": [[255, 0, 0, 255], [0, 0, 255, 255]],
+                "period_ms": 1000,
+                "alpha": 0,
+            },
+        )
+        wave_zero_px, _ = eval_color_shift(wave_zero, 0.0, 0.1)
+        for idx in (1, 6, 12):
+            self.assertEqual(wave_zero_px[idx].a, 0)
+
+        # AnimationEngine.is_track_active coincide con evaluate_all() en ciclos finitos y persist/ephemeral
+        engine = AnimationEngine()
+        self.assertFalse(engine.is_track_active("missing", ephemeral=False, now_mono=0.0))
+        self.assertFalse(engine.is_track_active("missing", ephemeral=True, now_mono=0.0))
+
+        ephem_blink = AnimationTrack(
+            id="shared_finite",
+            name="Ephem Blink",
+            scope="alert_rule",
+            scope_id="alert",
+            target_mode="single_key",
+            leds=[0],
+            effect="on_off",
+            params={"on_ms": 100, "off_ms": 100, "repeat_count": 1},
+        )
+        persist_once = AnimationTrack(
+            id="shared_finite",
+            name="Persist Once",
+            scope="compositor_layer",
+            scope_id="base",
+            target_mode="single_key",
+            leds=[1],
+            effect="fade_in_out",
+            params={"once": True, "fade_in_ms": 50, "hold_ms": 50, "fade_out_ms": 50},
+        )
+        engine.upsert_ephemeral_track(ephem_blink, start_time=10.0)
+        engine.upsert_track(persist_once, start_time=10.0, ephemeral=False)
+
+        self.assertTrue(engine.is_track_active("shared_finite", ephemeral=True, now_mono=10.05))
+        self.assertTrue(engine.is_track_active("shared_finite", ephemeral=True, now_mono=10.15))
+        self.assertFalse(engine.is_track_active("shared_finite", ephemeral=True, now_mono=10.25))
+        self.assertTrue(engine.is_track_active("shared_finite", ephemeral=False, now_mono=10.10))
+        self.assertFalse(engine.is_track_active("shared_finite", ephemeral=False, now_mono=10.20))
+
+        engine.set_track_enabled("shared_finite", False)
+        self.assertFalse(engine.is_track_active("shared_finite", ephemeral=False, now_mono=10.05))
+        self.assertTrue(engine.is_track_active("shared_finite", ephemeral=True, now_mono=10.05))
 
 
 class TestRawInputFilterAndMapping(unittest.TestCase):
@@ -1770,6 +1909,76 @@ class TestCompositorAndRuleAnimationSchema(unittest.TestCase):
             wa_loaded = load_whatsapp_config_store(root)
             self.assertEqual(wa_loaded.animation["period_ms"], 1200)
 
+    def test_compose_with_extras_none_and_strict_rule_timing_validation(self) -> None:
+        comp = FrameCompositor(brightness_mode="BOOST", max_power_budget_pct=100)
+        base = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        base[0] = RgbaPixel(12, 34, 56, 255)
+        comp.set_layer_pixels("base", base, enabled=True)
+        alert = [RgbaPixel.transparent() for _ in range(LED_COUNT)]
+        alert[1] = RgbaPixel(200, 10, 20, 255)
+        comp.set_layer_pixels("alert", alert, priority=300, enabled=True)
+
+        composed_none, report_none = comp.compose_with_extras(None)  # type: ignore[arg-type]
+        composed_plain, report_plain = comp.compose()
+        self.assertEqual(composed_none, composed_plain)
+        self.assertEqual(report_none.active_led_count, report_plain.active_led_count)
+        self.assertEqual(composed_none[0], RgbaPixel(12, 34, 56, 255))
+        self.assertEqual(composed_none[1], RgbaPixel(200, 10, 20, 255))
+
+        invalid_timing_specs: list[dict[str, Any]] = [
+            {"effect": "on_off", "on_ms": 0},
+            {"effect": "on_off", "params": {"on_ms": 0}},
+            {"effect": "on_off", "off_ms": 0},
+            {"effect": "on_off", "params": {"off_ms": 0}},
+            {"effect": "on_off", "on_ms": 9},
+            {"effect": "on_off", "params": {"off_ms": 9}},
+            {"effect": "fade_in_out", "period_ms": 5},
+            {"effect": "fade_in_out", "params": {"period_ms": 5}},
+            {"effect": "color_shift", "period_ms": 15},
+            {"effect": "color_shift", "params": {"period_ms": 15}},
+            {"effect": "fade_in_out", "speed": 0},
+            {"effect": "fade_in_out", "params": {"speed": 0}},
+            {"effect": "touch_reactive", "fade_out_ms": 0},
+            {"effect": "touch_reactive", "params": {"fade_out_ms": 0}},
+            {"effect": "touch_reactive", "ripple_speed_px_s": 0},
+            {"effect": "touch_reactive", "params": {"ripple_speed_px_s": 0}},
+            {"effect": "touch_reactive", "ripple_width_px": 0},
+            {"effect": "touch_reactive", "params": {"ripple_width_px": 0}},
+            {"effect": "on_off", "edge_ms": -1},
+            {"effect": "touch_reactive", "params": {"attack_ms": -1}},
+            {"effect": "fade_in_out", "period_ms": 10**400},
+            {"effect": "fade_in_out", "params": {"period_ms": 10**400}},
+            {"effect": "on_off", "repeat_count": 10**400},
+            {"effect": "on_off", "params": {"repeat_count": 10**400}},
+            {"effect": "fade_in_out", "speed": 10**400},
+        ]
+        for bad in invalid_timing_specs:
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    normalize_rule_animation_spec(bad)
+                with self.assertRaises(ValueError):
+                    WindowRule.from_dict({"name": "BadTiming", "process_match": "a.exe", "animation": bad})
+                with self.assertRaises(ValueError):
+                    ProcessAlertRule.from_dict(
+                        {
+                            "name": "BadAlertTiming",
+                            "trigger_type": "process_exit",
+                            "process_match": "a.exe",
+                            "animation": bad,
+                        }
+                    )
+
+        # Limites validos exactos deben aceptarse en ambos niveles
+        valid_edge_specs: list[dict[str, Any]] = [
+            {"effect": "fade_in_out", "period_ms": 10, "fade_out_ms": 0},
+            {"effect": "color_shift", "params": {"period_ms": 20}},
+            {"effect": "on_off", "params": {"on_ms": 10, "off_ms": 10, "edge_ms": 0}},
+            {"effect": "touch_reactive", "params": {"fade_out_ms": 10, "attack_ms": 0, "ripple_speed_px_s": 1, "ripple_width_px": 1}},
+        ]
+        for good in valid_edge_specs:
+            with self.subTest(good=good):
+                self.assertIsNotNone(normalize_rule_animation_spec(good))
+
     def test_process_monitor_propagates_animation_to_alert_event(self) -> None:
         current_procs = [
             RunningProcessInfo(pid=100, ppid=1, process_name="blender.exe"),
@@ -2739,6 +2948,167 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
                 timeout_s=1.0,
             )
         )
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_finite_ephemeral_rule_animations_suppress_while_active_and_fallback_to_static(self) -> None:
+        esc_idx = KEY_LED_INDEX["ESC"]
+        w_idx = KEY_LED_INDEX["W"]
+
+        # Base azul en ESC
+        st, _ = _http_post_json(
+            self.port,
+            "/api/overlay/apply",
+            {
+                "layer": 0,
+                "auto_enable": True,
+                "updates": {str(esc_idx): [0, 0, 120, 255]},
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(self.transport.overlay_pixels[0][esc_idx], RgbaPixel(0, 0, 120, 255))
+
+        # 1) ephem_alert finito (repeat_count=1): rojo ON -> transparente OFF (suprime alerta amarilla -> muestra base azul) -> finaliza y vuelve a alerta amarilla estatica
+        st, _ = _http_post_json(
+            self.port,
+            "/api/notify",
+            {
+                "title": "Finite Alert",
+                "led_indices": [esc_idx],
+                "color": [180, 180, 0, 255],
+                "ttl_seconds": 5,
+                "animation": {
+                    "effect": "on_off",
+                    "on_ms": 90,
+                    "off_ms": 90,
+                    "color_on": [180, 0, 0, 255],
+                    "color_off": [0, 0, 0, 0],
+                    "repeat_count": 1,
+                },
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(
+            any(t["id"] == "ephem_alert" and t.get("ephemeral") for t in self.state.get_animations_payload()["tracks"])
+        )
+
+        # Verificacion determinista de supresion en ON, OFF activo y fallback tras completar
+        with self.state._lock:
+            with self.state._anim_lock:
+                alert_start = self.state._anim_engine._start_times[
+                    self.state._anim_engine._track_key("ephem_alert", True)
+                ]
+            g_on, anim_on, _, _, _, sup_on = self.state._evaluate_engine_snapshot(alert_start + 0.04)
+            px_on, _ = self.state._compose_l0_with_animations_locked(grouped=g_on, suppressed_layers=sup_on)
+            g_off, anim_off, _, _, _, sup_off = self.state._evaluate_engine_snapshot(alert_start + 0.13)
+            px_off, _ = self.state._compose_l0_with_animations_locked(grouped=g_off, suppressed_layers=sup_off)
+            g_done, anim_done, _, _, _, sup_done = self.state._evaluate_engine_snapshot(alert_start + 0.25)
+            px_done, _ = self.state._compose_l0_with_animations_locked(grouped=g_done, suppressed_layers=sup_done)
+
+        self.assertTrue(anim_on)
+        self.assertIn("alert", sup_on)
+        self.assertEqual(px_on[esc_idx], RgbaPixel(180, 0, 0, 255))
+        self.assertTrue(anim_off)
+        self.assertIn("alert", sup_off)
+        self.assertEqual(px_off[esc_idx], RgbaPixel(0, 0, 120, 255))
+        self.assertFalse(anim_done)
+        self.assertNotIn("alert", sup_done)
+        self.assertEqual(px_done[esc_idx], RgbaPixel(180, 180, 0, 255))
+
+        # En vivo el bucle _anim_loop debe terminar asentando el color estatico de la regla en RAM
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[0][esc_idx] == RgbaPixel(180, 180, 0, 255),
+                timeout_s=2.0,
+            )
+        )
+        st, _ = _http_post_json(self.port, "/api/alerts/ack", {})
+        self.assertEqual(st, 200)
+
+        # 2) ephem_profile finito (once=True): suprime capa estatica app_profile mientras dura y restaura color estatico al terminar
+        rule = WindowRule(
+            id="code_once",
+            name="VS Code Once",
+            enabled=True,
+            priority=500,
+            process_match="code.exe",
+            zone_colors={"wasd": [0, 180, 120, 255]},
+            animation={
+                "effect": "fade_in_out",
+                "once": True,
+                "color": [180, 40, 0, 255],
+                "fade_in_ms": 50,
+                "hold_ms": 60,
+                "fade_out_ms": 50,
+            },
+        )
+        st, _ = _http_post_json(self.port, "/api/profiles/config", {"auto_enabled": True})
+        self.assertEqual(st, 200)
+        st, _ = _http_post_json(self.port, "/api/profiles/rule", rule.to_dict())
+        self.assertEqual(st, 200)
+        st, _ = _http_post_json(
+            self.port,
+            "/api/profiles/evaluate",
+            {"process_name": "Code.exe", "window_title": "DROP_CTRL", "exe_path": "C:/Code.exe"},
+        )
+        self.assertEqual(st, 200)
+
+        with self.state._lock:
+            with self.state._anim_lock:
+                prof_start = self.state._anim_engine._start_times[
+                    self.state._anim_engine._track_key("ephem_profile", True)
+                ]
+            g_act, anim_act, _, _, _, sup_act = self.state._evaluate_engine_snapshot(prof_start + 0.08)
+            px_act, _ = self.state._compose_l0_with_animations_locked(grouped=g_act, suppressed_layers=sup_act)
+            g_end, anim_end, _, _, _, sup_end = self.state._evaluate_engine_snapshot(prof_start + 0.25)
+            px_end, _ = self.state._compose_l0_with_animations_locked(grouped=g_end, suppressed_layers=sup_end)
+
+        self.assertTrue(anim_act)
+        self.assertIn("app_profile", sup_act)
+        self.assertEqual(px_act[w_idx], RgbaPixel(180, 40, 0, 255))
+        self.assertFalse(anim_end)
+        self.assertNotIn("app_profile", sup_end)
+        self.assertEqual(px_end[w_idx], RgbaPixel(0, 180, 120, 255))
+
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[0][w_idx] == RgbaPixel(0, 180, 120, 255),
+                timeout_s=2.0,
+            )
+        )
+
+        # APIs de guardado de reglas deben rechazar tiempos invalidos y overflow con HTTP 400
+        for bad_anim in (
+            {"effect": "on_off", "params": {"on_ms": 0}},
+            {"effect": "fade_in_out", "period_ms": 10**400},
+        ):
+            st_p, err_p = _http_post_json(
+                self.port,
+                "/api/profiles/rule",
+                {"id": "bad_p", "name": "Bad P", "process_match": "code.exe", "animation": bad_anim},
+            )
+            self.assertEqual(st_p, 400)
+            self.assertIn("error", err_p)
+            st_a, err_a = _http_post_json(
+                self.port,
+                "/api/alerts/rule",
+                {
+                    "id": "bad_a",
+                    "name": "Bad A",
+                    "trigger_type": "process_exit",
+                    "process_match": "code.exe",
+                    "animation": bad_anim,
+                },
+            )
+            self.assertEqual(st_a, 400)
+            self.assertIn("error", err_a)
+            st_w, err_w = _http_post_json(
+                self.port,
+                "/api/whatsapp/config",
+                {"auto_enabled": False, "animation": bad_anim},
+            )
+            self.assertEqual(st_w, 400)
+            self.assertIn("error", err_w)
+
         self.assertEqual(self.transport.eeprom_saves, 0)
 
 

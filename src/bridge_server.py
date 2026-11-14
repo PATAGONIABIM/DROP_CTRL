@@ -844,14 +844,22 @@ class BridgeState:
             "ephem_whatsapp": "whatsapp",
         }
         with self._anim_lock:
-            grouped, still_animating = self._anim_engine.evaluate_all(now_mono=now_mono)
+            now_val = time.monotonic() if now_mono is None else float(now_mono)
+            grouped, still_animating = self._anim_engine.evaluate_all(now_mono=now_val)
             all_tracks = self._anim_engine.list_tracks(include_ephemeral=True)
             active_ids = [t.id for t in all_tracks if t.enabled]
             target_fps = int(self._anim_engine.target_fps)
             suppressed: set[str] = set()
             for ephem_id, layer_name in suppressed_map.items():
                 etr = self._anim_engine.get_track(ephem_id, ephemeral=True)
-                if etr is not None and etr.enabled and etr.effect in {"fade_in_out", "on_off", "color_shift"}:
+                if (
+                    etr is not None
+                    and etr.enabled
+                    and etr.effect in {"fade_in_out", "on_off", "color_shift"}
+                    and self._anim_engine.is_track_active(
+                        ephem_id, ephemeral=True, now_mono=now_val
+                    )
+                ):
                     suppressed.add(layer_name)
         return grouped, still_animating, len(active_ids), target_fps, active_ids, suppressed
 

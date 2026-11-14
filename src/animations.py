@@ -804,12 +804,19 @@ def _sample_cycle_color(
     alpha: int,
 ) -> RgbaPixel:
     p = phase % 1.0
+    target_alpha = _clamp_u8(alpha)
     if use_spectrum or not palette_loop:
         r_f, g_f, b_f = colorsys.hsv_to_rgb(p, saturation, value)
-        return RgbaPixel(_clamp_u8(r_f * 255.0), _clamp_u8(g_f * 255.0), _clamp_u8(b_f * 255.0), alpha)
-    if len(palette_loop) == 1:
-        return palette_loop[0]
-    return interpolate_rgba(palette_loop, p)
+        return RgbaPixel(_clamp_u8(r_f * 255.0), _clamp_u8(g_f * 255.0), _clamp_u8(b_f * 255.0), target_alpha)
+    base_px = palette_loop[0] if len(palette_loop) == 1 else interpolate_rgba(palette_loop, p)
+    if target_alpha == 255:
+        return base_px
+    return RgbaPixel(
+        base_px.r,
+        base_px.g,
+        base_px.b,
+        _clamp_u8(base_px.a * (target_alpha / 255.0)),
+    )
 
 
 def eval_color_shift(
@@ -1288,6 +1295,25 @@ class AnimationEngine:
         start_t = self._resolve_start_time(track, ts)
         pixels, _ = self._eval_single(track, start_t, ts)
         return pixels
+
+    def is_track_active(
+        self,
+        track_id: str,
+        *,
+        ephemeral: bool = False,
+        now_mono: float | None = None,
+    ) -> bool:
+        """Devuelve True si la pista indicada esta habilitada y activa en `now_mono`."""
+        track = self.get_track(track_id, ephemeral=ephemeral)
+        if track is None or not track.enabled:
+            return False
+        ts = time.monotonic() if now_mono is None else float(now_mono)
+        if track.effect == "touch_reactive":
+            self._purge_expired_touch_events(ts, extra_track=track)
+        key = self._track_key(track_id, ephemeral)
+        start_t = self._start_times.get(key, ts)
+        _, track_active = self._eval_single(track, start_t, ts)
+        return bool(track_active)
 
     def evaluate_all(
         self,
