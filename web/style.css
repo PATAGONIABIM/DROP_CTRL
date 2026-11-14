@@ -823,6 +823,118 @@ tbody tr:hover {
   gap: 6px;
 }
 
+.anim-sim-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  padding: clamp(10px, 0.9vw, 14px) clamp(12px, 1vw, 18px);
+  margin-bottom: clamp(12px, 1vw, 18px);
+  border: 2px solid var(--ink);
+  background-color: var(--surface);
+  font-size: clamp(12px, 0.78vw, 14px);
+  font-weight: 600;
+}
+
+.anim-quick-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(310px, 1fr));
+  gap: clamp(12px, 1.1vw, 20px);
+  margin-bottom: clamp(12px, 1vw, 18px);
+  align-items: stretch;
+}
+
+.anim-quick-card {
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 0.8vw, 12px);
+  padding: clamp(12px, 1vw, 18px);
+  border: 1px solid var(--border-strong);
+  background-color: var(--surface);
+  border-radius: 1px;
+}
+
+.anim-quick-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.anim-quick-title {
+  margin: 0;
+  font-size: clamp(12px, 0.82vw, 15px);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.anim-quick-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: clamp(8px, 0.8vw, 12px);
+  align-items: end;
+}
+
+.anim-advanced {
+  margin-top: clamp(12px, 1vw, 18px);
+  border: 1px solid var(--border);
+  background-color: var(--bg);
+  border-radius: 1px;
+}
+
+.anim-advanced-summary {
+  cursor: pointer;
+  padding: clamp(10px, 0.9vw, 14px) clamp(12px, 1vw, 18px);
+  font-family: var(--font-mono);
+  font-size: clamp(11px, 0.74vw, 13px);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  user-select: none;
+  list-style: none;
+}
+
+.anim-advanced-summary::-webkit-details-marker {
+  display: none;
+}
+
+.anim-advanced-summary::before {
+  content: "+ ";
+  color: var(--ink);
+}
+
+.anim-advanced[open] > .anim-advanced-summary {
+  color: var(--ink);
+  border-bottom: 1px solid var(--border);
+  background-color: var(--surface);
+}
+
+.anim-advanced[open] > .anim-advanced-summary::before {
+  content: "- ";
+}
+
+.anim-advanced-body {
+  padding: clamp(12px, 1vw, 18px);
+}
+
+.anim-sim-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  margin-bottom: clamp(10px, 0.9vw, 16px);
+  border: 1px dashed var(--border-strong);
+  background-color: var(--surface);
+}
+
 /* Distribucion adaptable para todas las resoluciones (laptop -> QHD -> 4K) */
 .workspace-grid {
   display: grid;

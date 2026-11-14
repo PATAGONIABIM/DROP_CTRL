@@ -56,175 +56,95 @@
       </div>
     </section>
 
-    <section class="card" aria-labelledby="layersCardTitle">
+    <section class="card" aria-labelledby="animationsCardTitle">
       <div class="card-head">
-        <h2 id="layersCardTitle" class="card-title">CAPAS DEL TECLADO (L0..L7 · RAM) Y STACK COMPOSITOR</h2>
-        <div class="toolbar">
-          <button id="btnScanLayers" type="button" class="btn">LEER CAPAS + TECLAS</button>
-          <button id="btnToggleLayerEnable" type="button" class="btn" disabled>HABILITAR / DESHABILITAR CAPA</button>
-          <button id="btnClearLayer" type="button" class="btn" disabled>LIMPIAR CAPA (A=0)</button>
+        <h2 id="animationsCardTitle" class="card-title">ANIMACIONES EN VIVO (VOLUMEN F1..F12 / TACTO · 0 EEPROM)</h2>
+        <div class="anim-meta-badges">
+          <span id="animVolumeVal" class="badge-status mono">VOLUMEN: --</span>
+          <span id="animEngineStat" class="badge-status mono">FPS: 0.0 · TX: 0</span>
+          <span id="animEngineBadge" class="badge-status is-muted">[EN REPOSO]</span>
         </div>
       </div>
       <div class="card-body">
-        <div id="layerStrip" class="layer-strip" role="tablist" aria-label="Selector de capas hardware L0 a L7"></div>
+        <div id="animSimWarning" class="anim-sim-warning is-hidden" role="alert">
+          <span>MODO PRUEBA ACTIVO (VOLUMEN SIMULADO): las teclas reales Fn+PgUp / Fn+PgDn NO controlan la barra hasta volver al volumen real de Windows.</span>
+          <button id="btnAnimExitSim" type="button" class="btn btn-sm btn-primary">VOLVER A VOLUMEN REAL WINDOWS</button>
+        </div>
 
-        <div class="toolbar">
-          <div class="field">
-            <label for="addLayerTarget">CAPA DESTINO</label>
-            <select id="addLayerTarget" class="select">
-              <option value="auto">SIGUIENTE LIBRE (L1..L7)</option>
-              <option value="1">L1 · FUNCTION (Fn)</option>
-              <option value="2">L2 · Fn + LCtrl</option>
-              <option value="3">L3 · PERSONALIZADA</option>
-              <option value="4">L4 · PERSONALIZADA</option>
-              <option value="5">L5 · PERSONALIZADA</option>
-              <option value="6">L6 · PERSONALIZADA</option>
-              <option value="7">L7 · PERSONALIZADA</option>
-              <option value="0">L0 · BASE</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="addLayerMode">ACCION AL AGREGAR CAPA</label>
-            <select id="addLayerMode" class="select">
-              <option value="mapped_keys">ILUMINAR TECLAS MAPEADAS (Fn / L*)</option>
-              <option value="clone">CLONAR COLORES DESDE L0 BASE</option>
-              <option value="blank">NUEVA CAPA EN BLANCO (ALPHA 0)</option>
-              <option value="compositor">AGREGAR CAPA LOGICA COMPOSITOR (SOBRE L0)</option>
-            </select>
-          </div>
-          <div id="addCompLayerWrap" class="field is-hidden">
-            <label for="addCompLayerName">NOMBRE CAPA COMPOSITOR</label>
-            <input id="addCompLayerName" class="input" type="text" placeholder="mi_capa_fn">
-          </div>
-          <div class="field">
-            <label for="addLayerColor">COLOR SEMILLA</label>
-            <div class="swatch-wrap">
-              <input id="addLayerColor" class="swatch" type="color" value="#00dcff" aria-label="Color semilla para nueva capa">
+        <div class="anim-quick-grid">
+          <div class="anim-quick-card">
+            <div class="anim-quick-head">
+              <h3 class="anim-quick-title">BARRA DE VOLUMEN EN TECLAS (Fn+PgUp / Fn+PgDn)</h3>
+              <span id="quickVolBadge" class="badge-status is-muted">[APAGADA]</span>
             </div>
-          </div>
-          <button id="btnAddLayer" type="button" class="btn btn-primary" disabled>AGREGAR / PREPARAR CAPA</button>
-        </div>
-
-        <div id="mappedKeysSummary" class="stat-sub mono-break">
-          Selecciona L1 (Fn) u otra capa y pulsa LEER CAPAS + TECLAS para inspeccionar asignaciones QMK.
-        </div>
-        <div id="mappedKeysTags" class="keymap-tags" aria-label="Teclas mapeadas en la capa activa"></div>
-      </div>
-    </section>
-
-    <div class="workspace-grid">
-      <div class="editor-stack">
-        <section class="card" aria-labelledby="editorCardTitle">
-        <div class="card-head">
-          <h2 id="editorCardTitle" class="card-title">EDITOR VISUAL 119 LEDs (CAPA 0 · SOLO RAM)</h2>
-          <button id="btnRefresh" type="button" class="btn">SINCRONIZAR RAM</button>
-        </div>
-        <div class="card-body">
-          <div class="toolbar">
-            <div class="field">
-              <label for="toolMode">HERRAMIENTA CLICK</label>
-              <select id="toolMode" class="select">
-                <option value="brush">PINCEL (PINTAR AL CLICK)</option>
-                <option value="select">SELECCIONAR SIN PINTAR</option>
-                <option value="erase">BORRADOR (ALPHA 0 PASS-THROUGH)</option>
-                <option value="eyedrop">CUENTAGOTAS (COPIAR LED)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="colorPicker">HEX</label>
-              <div class="swatch-wrap">
-                <input id="colorPicker" class="swatch" type="color" value="#00dcff" aria-label="Color hex">
+            <p class="stat-sub">
+              Al presionar Fn+PgUp o Fn+PgDn, las teclas F1..F12 se iluminan segun el volumen y cambian de color de bajo a alto. Tambien se muestra mientras mantienes presionada Fn.
+            </p>
+            <div class="anim-quick-fields">
+              <div class="field">
+                <label for="quickVolStyleSelect">ESTILO EN F1..F12</label>
+                <select id="quickVolStyleSelect" class="select">
+                  <option value="bar_and_color_shift">Barra + cambia de color (Recomendado)</option>
+                  <option value="bar_gradient">Barra arcoiris verde a rojo</option>
+                  <option value="uniform_color_shift">Todas F1..F12 cambian de color juntas</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="quickVolDisplaySelect">CUANDO SE MUESTRA</label>
+                <select id="quickVolDisplaySelect" class="select">
+                  <option value="osd">Al cambiar volumen (2 seg · OSD)</option>
+                  <option value="always">Siempre visible</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="quickVolTargetSelect">TECLAS A USAR</label>
+                <select id="quickVolTargetSelect" class="select">
+                  <option value="f_row">Teclas F1..F12 (izquierda a derecha)</option>
+                  <option value="selection">Teclas seleccionadas en el mapa inferior</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="quickVolColorLowInput">BAJO</label>
+                <div class="swatch-wrap">
+                  <input id="quickVolColorLowInput" class="swatch" type="color" value="#00dc8c" aria-label="Color rapido volumen bajo">
+                </div>
+              </div>
+              <div class="field">
+                <label for="quickVolColorMidInput">MEDIO</label>
+                <div class="swatch-wrap">
+                  <input id="quickVolColorMidInput" class="swatch" type="color" value="#ffc800" aria-label="Color rapido volumen medio">
+                </div>
+              </div>
+              <div class="field">
+                <label for="quickVolColorHighInput">ALTO</label>
+                <div class="swatch-wrap">
+                  <input id="quickVolColorHighInput" class="swatch" type="color" value="#ff2d2d" aria-label="Color rapido volumen alto">
+                </div>
               </div>
             </div>
-            <div class="field">
-              <label for="rInput">R</label>
-              <input id="rInput" class="input num-short" type="number" min="0" max="255" value="0">
-            </div>
-            <div class="field">
-              <label for="gInput">G</label>
-              <input id="gInput" class="input num-short" type="number" min="0" max="255" value="220">
-            </div>
-            <div class="field">
-              <label for="bInput">B</label>
-              <input id="bInput" class="input num-short" type="number" min="0" max="255" value="255">
-            </div>
-            <div class="field range-field">
-              <label for="alphaRange">ALPHA OVERLAY (<span id="alphaVal">255</span>)</label>
-              <input id="alphaRange" class="range-input" type="range" min="0" max="255" value="255">
-            </div>
-            <div class="field">
-              <label for="brightnessSelect">TECHO PWM</label>
-              <select id="brightnessSelect" class="select">
-                <option value="BOOST">BOOST LINEAL (MAX 255)</option>
-                <option value="ESTANDAR">ESTANDAR (TOPE 191)</option>
-              </select>
-            </div>
-            <label class="checkbox-field">
-              <input id="autoLiveCheck" type="checkbox" checked>
-              AUTO-RAM LIVE
+            <label class="checkbox-field" for="quickVolAlsoFnCheck">
+              <input id="quickVolAlsoFnCheck" type="checkbox" checked>
+              <span>Mostrar tambien en la capa Fn (L1) mientras mantienes presionada Fn</span>
             </label>
-          </div>
-
-          <div class="toolbar">
-            <div id="paletteRow" class="palette-row" aria-label="Paleta rapida RGBA"></div>
-            <button id="btnPaintSelected" type="button" class="btn btn-primary">PINTAR SELECCION</button>
-            <button id="btnClearSelected" type="button" class="btn">LIMPIAR SELECCION (A=0)</button>
-            <button id="btnApply" type="button" class="btn btn-primary" disabled>APLICAR EN RAM</button>
-            <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
-            <span id="selectionCount" class="action-note">1 LED(s)</span>
-          </div>
-
-          <div class="chip-row" aria-label="Seleccion rapida por zonas">
-            <button type="button" class="chip" data-select-zone="all">TODOS (119)</button>
-            <button type="button" class="chip" data-select-zone="keys">TECLAS (87)</button>
-            <button type="button" class="chip" data-select-zone="underglow">PERIMETRO (32)</button>
-            <button type="button" class="chip" data-select-zone="f_row">FILA F1..F12</button>
-            <button type="button" class="chip" data-select-zone="wasd">WASD</button>
-            <button type="button" class="chip" data-select-zone="arrows">FLECHAS</button>
-            <button type="button" class="chip" data-select-zone="indicators">INDICADORES</button>
-            <button id="btnSelectMappedKeys" type="button" class="chip">MAPEADAS EN CAPA</button>
-            <button type="button" class="chip" data-select-zone="none">NINGUNO</button>
-            <span id="actionNotice" class="action-note" aria-live="polite">Click = 1 LED · Ctrl+Click = Multi · Shift+Click = Rango</span>
-          </div>
-
-          <div class="kbd-stage">
-            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Editor interactivo de 119 LEDs Drop CTRL v2"></div>
-          </div>
-
-          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
-            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
-            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
-            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
-            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
-          </div>
-        </div>
-      </section>
-
-        <section class="card" aria-labelledby="animationsCardTitle">
-          <div class="card-head">
-            <h2 id="animationsCardTitle" class="card-title">MOTOR DE ANIMACIONES EN TIEMPO REAL</h2>
-            <div class="anim-meta-badges">
-              <span id="animVolumeVal" class="badge-status mono">VOLUMEN: --</span>
-              <span id="animEngineStat" class="badge-status mono">FPS: 0.0 · TX: 0</span>
-              <span id="animEngineBadge" class="badge-status">EN REPOSO</span>
+            <div class="toolbar">
+              <button id="btnQuickVolApply" type="button" class="btn btn-primary">ACTIVAR BARRA DE VOLUMEN EN F1..F12</button>
+              <button id="btnQuickVolDisable" type="button" class="btn">APAGAR VOLUMEN</button>
             </div>
           </div>
-          <div class="card-body">
+
+          <div class="anim-quick-card">
+            <div class="anim-quick-head">
+              <h3 class="anim-quick-title">TACTO AL ESCRIBIR Y EFECTOS EN 1 CLIC</h3>
+            </div>
+            <p class="stat-sub">
+              Activa ondas al teclear, efectos en el chasis o restablece la configuracion recomendada al instante en RAM (0 escrituras EEPROM).
+            </p>
             <div class="anim-bar">
               <label class="checkbox-field" for="animTouchReactiveCheck">
                 <input id="animTouchReactiveCheck" type="checkbox">
-                <span>MODO TACTO HIBRIDO (RAW INPUT + FADE/ONDA)</span>
+                <span>MODO TACTO HIBRIDO (ILUMINAR AL TECLEAR)</span>
               </label>
-              <div class="anim-actions-inline">
-                <button id="btnSimTouch" type="button" class="btn btn-sm">PROBAR PULSO TACTO</button>
-                <button id="btnTestVol25" type="button" class="btn btn-sm">SIMULAR VOL 25%</button>
-                <button id="btnTestVol85" type="button" class="btn btn-sm">SIMULAR VOL 85%</button>
-                <button id="btnTestVolMute" type="button" class="btn btn-sm">SIMULAR MUTE</button>
-                <button id="btnTestVolLive" type="button" class="btn btn-sm">VOLUMEN VIVO</button>
-                <button id="btnStopAllAnimations" type="button" class="btn btn-sm">DETENER TODAS (0 EEPROM)</button>
-              </div>
             </div>
-
             <div class="anim-preset-row" aria-label="Presets de animacion en RAM">
               <span class="muted mono">PRESETS:</span>
               <button id="btnAnimPresetVolume" type="button" class="chip" data-anim-preset="volume_f1_f12_osd">F1..F12 VOLUMEN (OSD)</button>
@@ -232,6 +152,46 @@
               <button id="btnAnimPresetTouchBurst" type="button" class="chip" data-anim-preset="touch_chassis_burst">TACTO CHASIS (32)</button>
               <button id="btnAnimPresetChassisWave" type="button" class="chip" data-anim-preset="chassis_wave_cyan_magenta">CHASIS CIAN/MAGENTA</button>
               <button id="btnAnimPresetKeysBreathing" type="button" class="chip" data-anim-preset="keys_breathing_cyan">TECLAS RESPIRACION</button>
+            </div>
+            <div class="toolbar">
+              <button id="btnStopAllAnimations" type="button" class="btn">DETENER TODAS (0 EEPROM)</button>
+              <span id="animActionNotice" class="action-note" aria-live="polite">Motor RAM activo · 0 EEPROM</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="table-container">
+          <table>
+            <thead>
+              <tr>
+                <th>PISTA / ID</th>
+                <th>DESTINO</th>
+                <th>EFECTO</th>
+                <th>LEDs / ORDEN</th>
+                <th>ESTADO</th>
+                <th>ACCIONES</th>
+              </tr>
+            </thead>
+            <tbody id="animTracksBody">
+              <tr>
+                <td colspan="6" class="muted">Sin pistas registradas en RAM.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <details id="animAdvancedDetails" class="anim-advanced">
+          <summary class="anim-advanced-summary">CONFIGURACION AVANZADA (PISTAS MANUALES, CAPAS L1..L7 Y SIMULADOR)</summary>
+          <div class="anim-advanced-body">
+            <div class="anim-sim-row">
+              <span class="muted mono">SIMULADOR TEMPORAL DE PRUEBAS (PULSA VOLUMEN VIVO AL TERMINAR):</span>
+              <div class="anim-actions-inline">
+                <button id="btnSimTouch" type="button" class="btn btn-sm">PROBAR PULSO TACTO</button>
+                <button id="btnTestVol25" type="button" class="btn btn-sm">SIMULAR VOL 25%</button>
+                <button id="btnTestVol85" type="button" class="btn btn-sm">SIMULAR VOL 85%</button>
+                <button id="btnTestVolMute" type="button" class="btn btn-sm">SIMULAR MUTE</button>
+                <button id="btnTestVolLive" type="button" class="btn btn-sm">VOLUMEN VIVO</button>
+              </div>
             </div>
 
             <div class="chip-row" aria-label="Atajos de destino y orden de seleccion">
@@ -331,11 +291,18 @@
                 <label for="animLedOrderText">INDICES LED EN ORDEN DE CLIC (0..118)</label>
                 <input id="animLedOrderText" class="input" type="text" placeholder="Ej: 1, 2, 3... o usa SELECCION ACTUAL">
               </div>
-              <div class="field anim-field-wide">
+              <div class="field">
                 <span class="field-caption">ESTADO DE PISTA</span>
                 <label class="checkbox-field" for="animEnabledCheck">
                   <input id="animEnabledCheck" type="checkbox" checked>
                   <span>PISTA ACTIVA AL GUARDAR</span>
+                </label>
+              </div>
+              <div class="field">
+                <span class="field-caption">VISIBILIDAD Fn</span>
+                <label class="checkbox-field" for="animAlsoFnLayerCheck">
+                  <input id="animAlsoFnLayerCheck" type="checkbox">
+                  <span>MOSTRAR TAMBIEN EN Fn (L1)</span>
                 </label>
               </div>
             </div>
@@ -611,28 +578,153 @@
             <div class="toolbar">
               <button id="btnSaveAnimationTrack" type="button" class="btn btn-primary">GUARDAR / ACTIVAR PISTA EN RAM</button>
               <button id="btnResetAnimationForm" type="button" class="btn">NUEVA PISTA</button>
-              <span id="animActionNotice" class="action-note" aria-live="polite">Motor RAM activo · 0 EEPROM</span>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <div class="workspace-grid">
+      <div class="editor-stack">
+        <section class="card" aria-labelledby="editorCardTitle">
+        <div class="card-head">
+          <h2 id="editorCardTitle" class="card-title">EDITOR VISUAL 119 LEDs (CAPA 0 · SOLO RAM)</h2>
+          <button id="btnRefresh" type="button" class="btn">SINCRONIZAR RAM</button>
+        </div>
+        <div class="card-body">
+          <div class="toolbar">
+            <div class="field">
+              <label for="toolMode">HERRAMIENTA CLICK</label>
+              <select id="toolMode" class="select">
+                <option value="brush">PINCEL (PINTAR AL CLICK)</option>
+                <option value="select">SELECCIONAR SIN PINTAR</option>
+                <option value="erase">BORRADOR (ALPHA 0 PASS-THROUGH)</option>
+                <option value="eyedrop">CUENTAGOTAS (COPIAR LED)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="colorPicker">HEX</label>
+              <div class="swatch-wrap">
+                <input id="colorPicker" class="swatch" type="color" value="#00dcff" aria-label="Color hex">
+              </div>
+            </div>
+            <div class="field">
+              <label for="rInput">R</label>
+              <input id="rInput" class="input num-short" type="number" min="0" max="255" value="0">
+            </div>
+            <div class="field">
+              <label for="gInput">G</label>
+              <input id="gInput" class="input num-short" type="number" min="0" max="255" value="220">
+            </div>
+            <div class="field">
+              <label for="bInput">B</label>
+              <input id="bInput" class="input num-short" type="number" min="0" max="255" value="255">
+            </div>
+            <div class="field range-field">
+              <label for="alphaRange">ALPHA OVERLAY (<span id="alphaVal">255</span>)</label>
+              <input id="alphaRange" class="range-input" type="range" min="0" max="255" value="255">
+            </div>
+            <div class="field">
+              <label for="brightnessSelect">TECHO PWM</label>
+              <select id="brightnessSelect" class="select">
+                <option value="BOOST">BOOST LINEAL (MAX 255)</option>
+                <option value="ESTANDAR">ESTANDAR (TOPE 191)</option>
+              </select>
+            </div>
+            <label class="checkbox-field">
+              <input id="autoLiveCheck" type="checkbox" checked>
+              AUTO-RAM LIVE
+            </label>
+          </div>
+
+          <div class="toolbar">
+            <div id="paletteRow" class="palette-row" aria-label="Paleta rapida RGBA"></div>
+            <button id="btnPaintSelected" type="button" class="btn btn-primary">PINTAR SELECCION</button>
+            <button id="btnClearSelected" type="button" class="btn">LIMPIAR SELECCION (A=0)</button>
+            <button id="btnApply" type="button" class="btn btn-primary" disabled>APLICAR EN RAM</button>
+            <button id="btnStop" type="button" class="btn" disabled>DETENER / RESTAURAR</button>
+            <span id="selectionCount" class="action-note">1 LED(s)</span>
+          </div>
+
+          <div class="chip-row" aria-label="Seleccion rapida por zonas">
+            <button type="button" class="chip" data-select-zone="all">TODOS (119)</button>
+            <button type="button" class="chip" data-select-zone="keys">TECLAS (87)</button>
+            <button type="button" class="chip" data-select-zone="underglow">PERIMETRO (32)</button>
+            <button type="button" class="chip" data-select-zone="f_row">FILA F1..F12</button>
+            <button type="button" class="chip" data-select-zone="wasd">WASD</button>
+            <button type="button" class="chip" data-select-zone="arrows">FLECHAS</button>
+            <button type="button" class="chip" data-select-zone="indicators">INDICADORES</button>
+            <button id="btnSelectMappedKeys" type="button" class="chip">MAPEADAS EN CAPA</button>
+            <button type="button" class="chip" data-select-zone="none">NINGUNO</button>
+            <span id="actionNotice" class="action-note" aria-live="polite">Click = 1 LED · Ctrl+Click = Multi · Shift+Click = Rango</span>
+          </div>
+
+          <div class="kbd-stage">
+            <div id="kbdGrid" class="kbd-grid" role="region" aria-label="Editor interactivo de 119 LEDs Drop CTRL v2"></div>
+          </div>
+
+          <div class="led-inspector" aria-label="Inspector del LED seleccionado">
+            <div><span class="muted">INDICE:</span> <span id="inspectorLed">LED #000</span></div>
+            <div><span class="muted">POSICION:</span> <span id="inspectorKey">--</span></div>
+            <div><span class="muted">COLOR:</span> <span id="inspectorRgba">RGBA(0, 0, 0, 0)</span></div>
+            <div><span class="muted">ZONA:</span> <span id="inspectorRegion">--</span></div>
+          </div>
+        </div>
+      </section>
+
+        <section class="card" aria-labelledby="layersCardTitle">
+          <div class="card-head">
+            <h2 id="layersCardTitle" class="card-title">CAPAS DEL TECLADO (L0..L7 · RAM) Y STACK COMPOSITOR</h2>
+            <div class="toolbar">
+              <button id="btnScanLayers" type="button" class="btn">LEER CAPAS + TECLAS</button>
+              <button id="btnToggleLayerEnable" type="button" class="btn" disabled>HABILITAR / DESHABILITAR CAPA</button>
+              <button id="btnClearLayer" type="button" class="btn" disabled>LIMPIAR CAPA (A=0)</button>
+            </div>
+          </div>
+          <div class="card-body">
+            <div id="layerStrip" class="layer-strip" role="tablist" aria-label="Selector de capas hardware L0 a L7"></div>
+
+            <div class="toolbar">
+              <div class="field">
+                <label for="addLayerTarget">CAPA DESTINO</label>
+                <select id="addLayerTarget" class="select">
+                  <option value="auto">SIGUIENTE LIBRE (L1..L7)</option>
+                  <option value="1">L1 · FUNCTION (Fn)</option>
+                  <option value="2">L2 · Fn + LCtrl</option>
+                  <option value="3">L3 · PERSONALIZADA</option>
+                  <option value="4">L4 · PERSONALIZADA</option>
+                  <option value="5">L5 · PERSONALIZADA</option>
+                  <option value="6">L6 · PERSONALIZADA</option>
+                  <option value="7">L7 · PERSONALIZADA</option>
+                  <option value="0">L0 · BASE</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="addLayerMode">ACCION AL AGREGAR CAPA</label>
+                <select id="addLayerMode" class="select">
+                  <option value="mapped_keys">ILUMINAR TECLAS MAPEADAS (Fn / L*)</option>
+                  <option value="clone">CLONAR COLORES DESDE L0 BASE</option>
+                  <option value="blank">NUEVA CAPA EN BLANCO (ALPHA 0)</option>
+                  <option value="compositor">AGREGAR CAPA LOGICA COMPOSITOR (SOBRE L0)</option>
+                </select>
+              </div>
+              <div id="addCompLayerWrap" class="field is-hidden">
+                <label for="addCompLayerName">NOMBRE CAPA COMPOSITOR</label>
+                <input id="addCompLayerName" class="input" type="text" placeholder="mi_capa_fn">
+              </div>
+              <div class="field">
+                <label for="addLayerColor">COLOR SEMILLA</label>
+                <div class="swatch-wrap">
+                  <input id="addLayerColor" class="swatch" type="color" value="#00dcff" aria-label="Color semilla para nueva capa">
+                </div>
+              </div>
+              <button id="btnAddLayer" type="button" class="btn btn-primary" disabled>AGREGAR / PREPARAR CAPA</button>
             </div>
 
-            <div class="table-container">
-              <table>
-                <thead>
-                  <tr>
-                    <th>PISTA / ID</th>
-                    <th>DESTINO</th>
-                    <th>EFECTO</th>
-                    <th>LEDs / ORDEN</th>
-                    <th>ESTADO</th>
-                    <th>ACCIONES</th>
-                  </tr>
-                </thead>
-                <tbody id="animTracksBody">
-                  <tr>
-                    <td colspan="6" class="muted">Sin pistas registradas en RAM.</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div id="mappedKeysSummary" class="stat-sub mono-break">
+              Selecciona L1 (Fn) u otra capa y pulsa LEER CAPAS + TECLAS para inspeccionar asignaciones QMK.
             </div>
+            <div id="mappedKeysTags" class="keymap-tags" aria-label="Teclas mapeadas en la capa activa"></div>
           </div>
         </section>
       </div>

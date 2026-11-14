@@ -584,6 +584,7 @@ class AnimationTrack:
     blend_mode: str = "alpha"
     priority: int = 10
     enabled: bool = True
+    also_fn_layer: bool = False
 
     def __post_init__(self) -> None:
         raw_name = str(self.name or "").strip()
@@ -620,6 +621,7 @@ class AnimationTrack:
 
         self.priority = _require_int_bounded(self.priority, "priority", 10)
         self.enabled = bool(self.enabled)
+        self.also_fn_layer = bool(self.also_fn_layer)
 
         raw_params = dict(self.params) if self.params else {}
         self.params = _PARAM_NORMALIZERS[self.effect](raw_params, self.target_mode)
@@ -642,6 +644,7 @@ class AnimationTrack:
             "blend_mode": self.blend_mode,
             "priority": self.priority,
             "enabled": self.enabled,
+            "also_fn_layer": self.also_fn_layer,
         }
 
     @classmethod
@@ -677,6 +680,7 @@ class AnimationTrack:
             blend_mode=str(raw_blend or "alpha"),
             priority=raw_priority,
             enabled=bool(True if raw_enabled is None else raw_enabled),
+            also_fn_layer=bool(raw.get("also_fn_layer", False)),
         )
 
 
@@ -1333,6 +1337,10 @@ class AnimationEngine:
             if any(px.a > 0 for px in pixels):
                 bucket = grouped_raw.setdefault((track.scope, track.scope_id), [])
                 bucket.append((track.priority, order_idx, track.blend_mode, pixels))
+                # Proyeccion opcional sobre capa Fn (L1) para que siga visible al mantener Fn.
+                if track.also_fn_layer and track.scope == "compositor_layer":
+                    fn_bucket = grouped_raw.setdefault(("hardware_layer", "1"), [])
+                    fn_bucket.append((track.priority, order_idx, track.blend_mode, pixels))
 
         grouped: dict[tuple[str, str], list[tuple[int, str, list[RgbaPixel]]]] = {}
         for target_key, entries in grouped_raw.items():
@@ -1373,6 +1381,7 @@ def built_in_animation_presets() -> dict[str, dict[str, Any]]:
             "blend_mode": "alpha",
             "priority": 50,
             "enabled": True,
+            "also_fn_layer": True,
         },
         "touch_ripple_all": {
             "id": "touch_ripple_all",

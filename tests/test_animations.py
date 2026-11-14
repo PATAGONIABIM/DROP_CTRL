@@ -894,6 +894,37 @@ class TestAnimationEngineExtended(unittest.TestCase):
         self.assertFalse(engine.is_track_active("shared_finite", ephemeral=False, now_mono=10.05))
         self.assertTrue(engine.is_track_active("shared_finite", ephemeral=True, now_mono=10.05))
 
+    def test_also_fn_layer_projects_to_hardware_l1_and_roundtrips(self) -> None:
+        presets = built_in_animation_presets()
+        vol_preset = AnimationTrack.from_dict(dict(presets["volume_f1_f12_osd"]))
+        self.assertTrue(vol_preset.also_fn_layer)
+        self.assertEqual(vol_preset.scope, "compositor_layer")
+        self.assertEqual(vol_preset.scope_id, "base")
+
+        roundtrip = AnimationTrack.from_dict(vol_preset.to_dict())
+        self.assertTrue(roundtrip.also_fn_layer)
+        default_track = AnimationTrack(
+            id="plain",
+            name="Plain",
+            target_mode="single_key",
+            leds=[0],
+            effect="fade_in_out",
+        )
+        self.assertFalse(default_track.also_fn_layer)
+
+        engine = AnimationEngine()
+        engine.update_audio_sample(VolumeSample(level=0.5, muted=False, last_change_mono=1.0))
+        engine.upsert_track(vol_preset, start_time=0.0)
+        grouped, active = engine.evaluate_all(now_mono=1.2)
+        self.assertTrue(active)
+        self.assertIn(("compositor_layer", "base"), grouped)
+        self.assertIn(("hardware_layer", "1"), grouped)
+        l0_pixels = grouped[("compositor_layer", "base")][0][2]
+        l1_pixels = grouped[("hardware_layer", "1")][0][2]
+        self.assertEqual(l0_pixels, l1_pixels)
+        self.assertGreater(l1_pixels[1].a, 0)
+        self.assertGreater(l1_pixels[6].a, 0)
+
 
 class TestRawInputFilterAndMapping(unittest.TestCase):
     def test_hardware_filter_accepts_only_drop_ctrl(self) -> None:
@@ -3111,6 +3142,196 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
 
         self.assertEqual(self.transport.eeprom_saves, 0)
 
+    def test_volume_osd_also_fn_layer_syncs_l1_preserves_cyan_and_clears_simulated(self) -> None:
+        # Estado estatico preexistente en hardware L1 (capa Fn) dentro del tope ESTANDAR
+        cyan = RgbaPixel(0, 165, 191, 255)
+        black_fn = RgbaPixel(0, 0, 0, 255)
+        self.transport.overlay_enabled = True
+        self.transport.layer_enables[1] = True
+        self.transport.overlay_pixels[1][51] = cyan
+        for led in range(1, 13):
+            self.transport.overlay_pixels[1][led] = black_fn
+
+        self.audio_backend.level = 0.55
+        self.audio_backend.muted = False
+
+        # Simula estado de prueba residual que debe limpiarse al activar volumen F1..F12
+        st, sim_snap = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "simulate_volume", "level": 0.25, "muted": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(sim_snap["audio"]["simulated"])
+
+        st, load_snap = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "load_preset", "preset_id": "volume_f1_f12_osd", "replace": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(load_snap["audio"]["simulated"])
+        vol_tracks = [t for t in load_snap["tracks"] if t["id"] == "volume_f1_f12_osd"]
+        self.assertEqual(len(vol_tracks), 1)
+        self.assertTrue(vol_tracks[0]["also_fn_layer"])
+
+        self.assertTrue(
+            _wait_until(
+                lambda: (
+                    self.transport.overlay_pixels[0][1].a == 255
+                    and self.transport.overlay_pixels[0][1].g > 0
+                    and self.transport.overlay_pixels[1][1] == self.transport.overlay_pixels[0][1]
+                    and self.transport.overlay_pixels[1][51] == cyan
+                ),
+                timeout_s=2.0,
+            )
+        )
+
+        # update_track tambien limpia simulate_volume previo y restaura L1 limpio al expirar OSD
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "simulate_volume", "level": 0.35, "muted": False},
+        )
+        self.assertEqual(st, 200)
+        updated_track = dict(vol_tracks[0])
+        updated_track["params"] = {
+            **updated_track["params"],
+            "fade_in_ms": 20,
+            "hold_ms": 50,
+            "fade_out_ms": 20,
+        }
+        st, upd_snap = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "update_track", "id": "volume_f1_f12_osd", "track": updated_track},
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(upd_snap["audio"]["simulated"])
+        self.assertTrue(
+            _wait_until(
+                lambda: (
+                    self.transport.overlay_pixels[0][1] == RgbaPixel(0, 0, 0, 0)
+                    and self.transport.overlay_pixels[1][1] == black_fn
+                    and self.transport.overlay_pixels[1][51] == cyan
+                    and self.transport.layer_enables[1] is True
+                ),
+                timeout_s=2.5,
+            )
+        )
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
+    def test_raw_input_stays_active_for_volume_keys_when_touch_disabled(self) -> None:
+        self.audio_backend.level = 0.65
+        self.audio_backend.muted = False
+        st, _ = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "set_touch_reactive", "enabled": False},
+        )
+        self.assertEqual(st, 200)
+        self.state.start_raw_input_monitor()
+        self.assertFalse(self.raw_monitor.is_running)
+
+        track = {
+            "id": "vol_raw_wake",
+            "name": "Vol Wake",
+            "scope": "compositor_layer",
+            "scope_id": "base",
+            "target_mode": "custom_order",
+            "leds": list(range(1, 13)),
+            "region": "f_row",
+            "effect": "volume_meter",
+            "params": {
+                "submode": "bar_and_color_shift",
+                "display_mode": "osd",
+                "fade_in_ms": 20,
+                "hold_ms": 120,
+                "fade_out_ms": 20,
+            },
+            "blend_mode": "alpha",
+            "priority": 50,
+            "enabled": True,
+            "also_fn_layer": True,
+        }
+        st, add_snap = _http_post_json(self.port, "/api/animations", {"action": "add_track", "track": track})
+        self.assertEqual(st, 200)
+        self.assertFalse(add_snap["touch_reactive_enabled"])
+        self.assertTrue(add_snap["touch_backend"]["running"])
+        self.assertTrue(self.raw_monitor.is_running)
+
+        # Esperar a que arranque y luego termine el preview OSD inicial
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[0][1].a > 0 and self.transport.layer_enables[1] is True,
+                timeout_s=2.0,
+            )
+        )
+        self.assertTrue(
+            _wait_until(
+                lambda: (
+                    self.transport.overlay_pixels[0][1] == RgbaPixel(0, 0, 0, 0)
+                    and self.transport.layer_enables[1] is False
+                ),
+                timeout_s=2.5,
+            )
+        )
+
+        # Desactivar pista apaga raw_input si tacto tambien esta apagado
+        st, off_snap = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "toggle_track", "id": "vol_raw_wake", "enabled": False},
+        )
+        self.assertEqual(st, 200)
+        self.assertFalse(off_snap["touch_backend"]["running"])
+        self.assertFalse(self.raw_monitor.is_running)
+
+        st, on_snap = _http_post_json(
+            self.port,
+            "/api/animations",
+            {"action": "toggle_track", "id": "vol_raw_wake", "enabled": True},
+        )
+        self.assertEqual(st, 200)
+        self.assertTrue(on_snap["touch_backend"]["running"])
+        self.assertTrue(self.raw_monitor.is_running)
+        self.assertTrue(
+            _wait_until(
+                lambda: self.transport.overlay_pixels[0][1].a > 0 and self.transport.layer_enables[1] is True,
+                timeout_s=2.0,
+            )
+        )
+        self.assertTrue(
+            _wait_until(
+                lambda: (
+                    self.transport.overlay_pixels[0][1] == RgbaPixel(0, 0, 0, 0)
+                    and self.transport.layer_enables[1] is False
+                ),
+                timeout_s=2.5,
+            )
+        )
+
+        # Tecla normal no despierta ni volumen ni tacto cuando tacto esta apagado
+        self.raw_monitor.inject_event(35, pressed=True, is_volume_key=False)
+        time.sleep(0.08)
+        self.assertEqual(self.transport.overlay_pixels[0][1], RgbaPixel(0, 0, 0, 0))
+        self.assertEqual(self.transport.overlay_pixels[0][35], RgbaPixel(0, 0, 0, 0))
+
+        # Evento HID Consumer (Fn+PgUp / Fn+PgDn) despierta barra en L0 y L1
+        self.raw_monitor.inject_event(None, pressed=True, is_volume_key=True)
+        self.assertTrue(
+            _wait_until(
+                lambda: (
+                    self.transport.overlay_pixels[0][1].a == 255
+                    and self.transport.overlay_pixels[0][1].g > 0
+                    and self.transport.overlay_pixels[1][1] == self.transport.overlay_pixels[0][1]
+                    and self.transport.layer_enables[1] is True
+                ),
+                timeout_s=2.0,
+            )
+        )
+        self.assertEqual(self.transport.eeprom_saves, 0)
+
 
 class TestAnimationsUiDecouplingContract(unittest.TestCase):
     def test_html_views_expose_animation_controls_with_strict_decoupling(self) -> None:
@@ -3171,6 +3392,20 @@ class TestAnimationsUiDecouplingContract(unittest.TestCase):
             "btnTestVol25",
             "btnTestVol85",
             "animTracksBody",
+            "animSimWarning",
+            "btnAnimExitSim",
+            "quickVolBadge",
+            "quickVolStyleSelect",
+            "quickVolDisplaySelect",
+            "quickVolTargetSelect",
+            "quickVolColorLowInput",
+            "quickVolColorMidInput",
+            "quickVolColorHighInput",
+            "quickVolAlsoFnCheck",
+            "btnQuickVolApply",
+            "btnQuickVolDisable",
+            "animAdvancedDetails",
+            "animAlsoFnLayerCheck",
         ):
             self.assertIn(f'id="{req_id}"', lighting, f"Falta id={req_id} en lighting.html")
 
@@ -3212,10 +3447,13 @@ class TestAnimationsUiDecouplingContract(unittest.TestCase):
             "onAnimationFrame",
             "Array.from(selected)",
             "min_alpha",
+            "syncQuickVolumePanel",
+            "also_fn_layer",
+            "btnQuickVolApply",
         ):
             self.assertIn(js_marker, core_js)
 
-        for chk_id in ("animEnabledCheck", "animFadeOnceCheck", "animShiftReverseCheck"):
+        for chk_id in ("animEnabledCheck", "animFadeOnceCheck", "animShiftReverseCheck", "quickVolAlsoFnCheck", "animAlsoFnLayerCheck"):
             self.assertEqual(
                 len(re.findall(rf'<label[^>]+for="{chk_id}"', lighting)),
                 1,
@@ -3223,6 +3461,9 @@ class TestAnimationsUiDecouplingContract(unittest.TestCase):
             )
         self.assertIn(".swatch:disabled", style_css)
         self.assertIn(".field-caption", style_css)
+        self.assertIn(".anim-sim-warning", style_css)
+        self.assertIn(".anim-quick-grid", style_css)
+        self.assertIn(".anim-advanced", style_css)
 
         node_bin = shutil.which("node")
         if node_bin:
@@ -3531,6 +3772,23 @@ async function testLightingPageBehaviors() {{
       ["animFadeHoldMsInput", "INPUT", {{ value: "" }}],
       ["animFadeOutMsInput", "INPUT", {{ value: "" }}],
       ["animFadeOnceCheck", "INPUT", {{ checked: false }}],
+      ["animSimWarning", "DIV", {{ className: "anim-sim-warning is-hidden" }}],
+      ["animVolumeVal", "SPAN"],
+      ["animEngineStat", "SPAN"],
+      ["animEngineBadge", "SPAN"],
+      ["btnAnimExitSim", "BUTTON"],
+      ["quickVolBadge", "SPAN"],
+      ["quickVolStyleSelect", "SELECT", {{ value: "bar_and_color_shift", children: [{{ value: "bar_and_color_shift" }}, {{ value: "bar_gradient" }}, {{ value: "uniform_color_shift" }}] }}],
+      ["quickVolDisplaySelect", "SELECT", {{ value: "osd", children: [{{ value: "osd" }}, {{ value: "always" }}] }}],
+      ["quickVolTargetSelect", "SELECT", {{ value: "f_row", children: [{{ value: "f_row" }}, {{ value: "selection" }}] }}],
+      ["quickVolColorLowInput", "INPUT", {{ value: "#00dc8c" }}],
+      ["quickVolColorMidInput", "INPUT", {{ value: "#ffc800" }}],
+      ["quickVolColorHighInput", "INPUT", {{ value: "#ff2d2d" }}],
+      ["quickVolAlsoFnCheck", "INPUT", {{ checked: true }}],
+      ["btnQuickVolApply", "BUTTON"],
+      ["btnQuickVolDisable", "BUTTON"],
+      ["animAdvancedDetails", "DETAILS", {{ open: false }}],
+      ["animAlsoFnLayerCheck", "INPUT", {{ checked: false }}],
       ["btnSaveAnimationTrack", "BUTTON"],
       ["btnResetAnimationForm", "BUTTON"],
       ["animActionNotice", "DIV"],
@@ -3642,6 +3900,63 @@ async function testLightingPageBehaviors() {{
   const applyReq = posts.find((p) => p.url === "/api/overlay/apply");
   assert(applyReq, "Debe enviar apply");
   assert.deepStrictEqual(applyReq.body.pixels[5], [12, 34, 56, 255]);
+
+  // 4) Tarjeta rapida F1..F12 + aviso modo simulado + detalles avanzados al editar
+  const simWarn = env.byId.get("animSimWarning");
+  const volVal = env.byId.get("animVolumeVal");
+  es.emit("animations_updated", {{
+    tracks: [],
+    audio: {{ level: 0.25, muted: false, available: true, simulated: true }},
+    engine: {{ has_work: false, active_track_count: 0, fps: 45, tx_packets: 0 }},
+  }});
+  await flushMicrotasks();
+  assert(!simWarn.classList.contains("is-hidden"), "Debe mostrar alerta cuando volumen es simulado");
+  assert(volVal.textContent.includes("SIMULADO"), "Encabezado debe indicar SIMULADO");
+
+  posts.length = 0;
+  await env.byId.get("btnAnimExitSim").click();
+  const exitSimReq = posts.find((p) => p.url === "/api/animations" && p.body.action === "simulate_volume");
+  assert(exitSimReq && exitSimReq.body.level === null && exitSimReq.body.muted === null, "Debe volver a audio real Windows");
+
+  env.byId.get("quickVolStyleSelect").value = "uniform_color_shift";
+  env.byId.get("quickVolAlsoFnCheck").checked = true;
+  env.byId.get("quickVolColorLowInput").value = "#00ff88";
+  posts.length = 0;
+  await env.byId.get("btnQuickVolApply").click();
+  const quickReq = posts.find((p) => p.url === "/api/animations" && p.body.action === "add_track");
+  assert(quickReq, "Tarjeta rapida debe crear pista volume_f1_f12_osd");
+  assert.strictEqual(quickReq.body.track.id, "volume_f1_f12_osd");
+  assert.strictEqual(quickReq.body.track.also_fn_layer, true);
+  assert.strictEqual(quickReq.body.track.params.submode, "uniform_color_shift");
+  assert.deepStrictEqual(quickReq.body.track.leds, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+  assert.deepStrictEqual(quickReq.body.track.params.colors[0], [0, 255, 136, 255]);
+
+  es.emit("animations_updated", {{
+    tracks: [quickReq.body.track],
+    audio: {{ level: 0.6, muted: false, available: true, simulated: false }},
+    engine: {{ has_work: true, active_track_count: 1, fps: 45, tx_packets: 12 }},
+  }});
+  await flushMicrotasks();
+  assert(simWarn.classList.contains("is-hidden"), "Alerta simulada debe ocultarse con audio real");
+  assert.strictEqual(env.byId.get("quickVolBadge").textContent, "[ACTIVA · L0 + Fn (L1)]");
+
+  const advDetails = env.byId.get("animAdvancedDetails");
+  advDetails.open = false;
+  const tracksBody = env.byId.get("animTracksBody");
+  const findBtn = (node, label) => {{
+    if (!node) return null;
+    if (node.tagName === "BUTTON" && node.textContent === label) return node;
+    for (const ch of node.children || []) {{
+      const found = findBtn(ch, label);
+      if (found) return found;
+    }}
+    return null;
+  }};
+  const editTrackBtn = findBtn(tracksBody, "EDITAR");
+  assert(editTrackBtn, "Tabla debe renderizar boton EDITAR");
+  await editTrackBtn.click();
+  assert.strictEqual(advDetails.open, true, "Editar pista debe abrir detalles avanzados");
+  assert.strictEqual(env.byId.get("animAlsoFnLayerCheck").checked, true);
 }}
 
 async function testAlertsRuleAnimationRoundTrip() {{

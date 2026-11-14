@@ -1050,6 +1050,20 @@
       animVolumeVal: document.getElementById("animVolumeVal"),
       animEngineStat: document.getElementById("animEngineStat"),
       animEngineBadge: document.getElementById("animEngineBadge"),
+      animSimWarning: document.getElementById("animSimWarning"),
+      btnAnimExitSim: document.getElementById("btnAnimExitSim"),
+      quickVolBadge: document.getElementById("quickVolBadge"),
+      quickVolStyleSelect: document.getElementById("quickVolStyleSelect"),
+      quickVolDisplaySelect: document.getElementById("quickVolDisplaySelect"),
+      quickVolTargetSelect: document.getElementById("quickVolTargetSelect"),
+      quickVolColorLowInput: document.getElementById("quickVolColorLowInput"),
+      quickVolColorMidInput: document.getElementById("quickVolColorMidInput"),
+      quickVolColorHighInput: document.getElementById("quickVolColorHighInput"),
+      quickVolAlsoFnCheck: document.getElementById("quickVolAlsoFnCheck"),
+      btnQuickVolApply: document.getElementById("btnQuickVolApply"),
+      btnQuickVolDisable: document.getElementById("btnQuickVolDisable"),
+      animAdvancedDetails: document.getElementById("animAdvancedDetails"),
+      animAlsoFnLayerCheck: document.getElementById("animAlsoFnLayerCheck"),
       animTouchReactiveCheck: document.getElementById("animTouchReactiveCheck"),
       btnSimTouch: document.getElementById("btnSimTouch"),
       btnTestVol25: document.getElementById("btnTestVol25"),
@@ -1142,6 +1156,7 @@
     let debounceTimer = null;
     let editingTrackId = null;
     let animSnapshot = null;
+    let lastQuickVolSig = "";
     let draftDirty = false;
 
     function syncSelectionCount() {
@@ -1284,6 +1299,7 @@
       if (els.animBlendSelect) els.animBlendSelect.value = "alpha";
       if (els.animPriorityInput) els.animPriorityInput.value = "200";
       if (els.animEnabledCheck) els.animEnabledCheck.checked = true;
+      if (els.animAlsoFnLayerCheck) els.animAlsoFnLayerCheck.checked = false;
       if (els.animLedOrderText) els.animLedOrderText.value = "";
       if (els.animFadeColorInput) els.animFadeColorInput.value = "#00dcff";
       if (els.animFadeUseColorBCheck) els.animFadeUseColorBCheck.checked = false;
@@ -1355,6 +1371,7 @@
       if (els.animBlendSelect) els.animBlendSelect.value = track.blend_mode || "alpha";
       if (els.animPriorityInput) els.animPriorityInput.value = String(track.priority ?? 200);
       if (els.animEnabledCheck) els.animEnabledCheck.checked = track.enabled !== false;
+      if (els.animAlsoFnLayerCheck) els.animAlsoFnLayerCheck.checked = Boolean(track.also_fn_layer);
       if (els.animLedOrderText) {
         els.animLedOrderText.value = Array.isArray(track.leds) ? track.leds.join(", ") : "";
       }
@@ -1436,6 +1453,7 @@
       }
 
       if (els.btnSaveAnimationTrack) els.btnSaveAnimationTrack.textContent = `ACTUALIZAR PISTA '${editingTrackId}'`;
+      if (els.animAdvancedDetails) els.animAdvancedDetails.open = true;
       syncAnimTargetVisibility();
       syncAnimEffectVisibility();
       updateAnimOrderPreview();
@@ -1454,6 +1472,7 @@
       const blendMode = els.animBlendSelect ? els.animBlendSelect.value : "alpha";
       const priority = clampInt(els.animPriorityInput ? els.animPriorityInput.value : 200, -1000, 10000, 200);
       const enabled = els.animEnabledCheck ? els.animEnabledCheck.checked : true;
+      const alsoFnLayer = Boolean(els.animAlsoFnLayerCheck && els.animAlsoFnLayerCheck.checked);
 
       let leds = parseOrderedLedIndices(els.animLedOrderText ? els.animLedOrderText.value : "");
       let region = "";
@@ -1582,17 +1601,97 @@
         blend_mode: blendMode,
         priority,
         enabled,
+        also_fn_layer: alsoFnLayer,
       };
     }
 
+    function syncQuickVolumePanel(snap) {
+      const tracks = Array.isArray(snap && snap.tracks) ? snap.tracks : [];
+      const volTrack =
+        tracks.find((t) => t && t.id === "volume_f1_f12_osd") ||
+        tracks.find((t) => t && t.effect === "volume_meter" && t.enabled) ||
+        tracks.find((t) => t && t.effect === "volume_meter") ||
+        null;
+
+      if (els.quickVolBadge) {
+        if (volTrack && volTrack.enabled) {
+          const hasFn = Boolean(
+            volTrack.also_fn_layer || (volTrack.scope === "hardware_layer" && String(volTrack.scope_id) === "1")
+          );
+          els.quickVolBadge.textContent = hasFn ? "[ACTIVA · L0 + Fn (L1)]" : "[ACTIVA]";
+          els.quickVolBadge.className = "badge-status is-solid";
+        } else if (volTrack && !volTrack.enabled) {
+          els.quickVolBadge.textContent = "[PAUSADA]";
+          els.quickVolBadge.className = "badge-status is-muted";
+        } else {
+          els.quickVolBadge.textContent = "[APAGADA]";
+          els.quickVolBadge.className = "badge-status is-muted";
+        }
+      }
+
+      const sig = volTrack
+        ? JSON.stringify({
+            id: volTrack.id,
+            enabled: volTrack.enabled,
+            scope: volTrack.scope,
+            scope_id: volTrack.scope_id,
+            target_mode: volTrack.target_mode,
+            region: volTrack.region,
+            leds: volTrack.leds,
+            also_fn_layer: volTrack.also_fn_layer,
+            p: volTrack.params,
+          })
+        : "none";
+      if (sig === lastQuickVolSig) return;
+      lastQuickVolSig = sig;
+      if (!volTrack) return;
+
+      const p = volTrack.params && typeof volTrack.params === "object" ? volTrack.params : {};
+      if (els.quickVolStyleSelect && p.submode) {
+        const allowedStyles = ["bar_and_color_shift", "bar_gradient", "uniform_color_shift"];
+        if (allowedStyles.includes(p.submode)) els.quickVolStyleSelect.value = p.submode;
+      }
+      if (els.quickVolDisplaySelect && p.display_mode) {
+        if (["osd", "always"].includes(p.display_mode)) els.quickVolDisplaySelect.value = p.display_mode;
+      }
+      if (els.quickVolTargetSelect) {
+        const leds = Array.isArray(volTrack.leds) ? volTrack.leds : [];
+        const isFRow =
+          (volTrack.target_mode === "region" && volTrack.region === "f_row") ||
+          (leds.length === ANIM_LED_REGIONS.f_row.length &&
+            leds.every((v, idx) => Number(v) === ANIM_LED_REGIONS.f_row[idx]));
+        els.quickVolTargetSelect.value = isFRow ? "f_row" : "selection";
+      }
+      if (els.quickVolAlsoFnCheck) {
+        els.quickVolAlsoFnCheck.checked = Boolean(
+          volTrack.also_fn_layer || (volTrack.scope === "hardware_layer" && String(volTrack.scope_id) === "1")
+        );
+      }
+      const vcols = Array.isArray(p.colors) ? p.colors : [];
+      if (els.quickVolColorLowInput && vcols[0]) {
+        els.quickVolColorLowInput.value = rgbToHex(vcols[0][0], vcols[0][1], vcols[0][2]);
+      }
+      if (els.quickVolColorMidInput && vcols[1]) {
+        els.quickVolColorMidInput.value = rgbToHex(vcols[1][0], vcols[1][1], vcols[1][2]);
+      }
+      if (els.quickVolColorHighInput && vcols[2]) {
+        els.quickVolColorHighInput.value = rgbToHex(vcols[2][0], vcols[2][1], vcols[2][2]);
+      }
+    }
+
     function updateAnimHeaderStats(engine, audio, touchOn) {
+      const isSim = Boolean(audio && audio.simulated);
       if (els.animVolumeVal && audio) {
         const pct = Math.round(Number(audio.level || 0) * 100);
         const flags = [];
         if (audio.muted) flags.push("MUTE");
-        if (audio.simulated) flags.push("SIM");
+        if (isSim) flags.push("SIMULADO");
         else if (!audio.available) flags.push("SIN AUDIO");
-        els.animVolumeVal.textContent = `VOLUMEN: ${pct}%${flags.length ? ` [${flags.join("/")}]` : ""}`;
+        const prefix = isSim ? "VOLUMEN TEST" : "VOLUMEN WIN";
+        els.animVolumeVal.textContent = `${prefix}: ${pct}%${flags.length ? ` [${flags.join("/")}]` : ""}`;
+      }
+      if (els.animSimWarning) {
+        els.animSimWarning.classList.toggle("is-hidden", !isSim);
       }
       if (els.animEngineStat && engine) {
         const fps = Number(engine.fps || 0).toFixed(1);
@@ -1637,7 +1736,8 @@
 
         const tdScope = document.createElement("td");
         tdScope.className = "mono";
-        tdScope.textContent = `${track.scope}:${track.scope_id} · ${track.blend_mode} · P${track.priority}`;
+        const fnSuffix = track.also_fn_layer && track.scope === "compositor_layer" ? " + Fn (L1)" : "";
+        tdScope.textContent = `${track.scope}:${track.scope_id}${fnSuffix} · ${track.blend_mode} · P${track.priority}`;
 
         const tdEffect = document.createElement("td");
         tdEffect.className = "mono";
@@ -1718,6 +1818,7 @@
       }
       updateAnimHeaderStats(snap.engine, snap.audio, snap.touch_reactive_enabled);
       renderAnimTracksTable(snap.tracks);
+      syncQuickVolumePanel(snap);
     }
 
     async function fetchAnimations() {
@@ -2518,6 +2619,86 @@
     if (els.btnTestVolLive) {
       els.btnTestVolLive.addEventListener("click", () => {
         runAnimationAction({ action: "simulate_volume", level: null, muted: null }, "animVolSim");
+      });
+    }
+    if (els.btnAnimExitSim) {
+      els.btnAnimExitSim.addEventListener("click", async () => {
+        const res = await runAnimationAction(
+          { action: "simulate_volume", level: null, muted: null },
+          "animExitSim"
+        );
+        if (res && els.animActionNotice) {
+          els.animActionNotice.textContent =
+            "[AUDIO REAL OK] Volvio al volumen real de Windows (Fn+PgUp / Fn+PgDn).";
+        }
+      });
+    }
+    if (els.btnQuickVolApply) {
+      els.btnQuickVolApply.addEventListener("click", async () => {
+        const submode = els.quickVolStyleSelect ? els.quickVolStyleSelect.value : "bar_and_color_shift";
+        const displayMode = els.quickVolDisplaySelect ? els.quickVolDisplaySelect.value : "osd";
+        const targetChoice = els.quickVolTargetSelect ? els.quickVolTargetSelect.value : "f_row";
+        const alsoFn = els.quickVolAlsoFnCheck ? Boolean(els.quickVolAlsoFnCheck.checked) : true;
+        const lowCol = hexToRgba(els.quickVolColorLowInput ? els.quickVolColorLowInput.value : "#00dc8c", 255);
+        const midCol = hexToRgba(els.quickVolColorMidInput ? els.quickVolColorMidInput.value : "#ffc800", 255);
+        const highCol = hexToRgba(els.quickVolColorHighInput ? els.quickVolColorHighInput.value : "#ff2d2d", 255);
+        const selLeds = Array.from(selected).filter((n) => Number.isInteger(n) && n >= 0 && n < 119);
+        const useSelection = targetChoice === "selection" && selLeds.length > 0;
+        const leds = useSelection ? selLeds : ANIM_LED_REGIONS.f_row.slice();
+        const tracks = animSnapshot && Array.isArray(animSnapshot.tracks) ? animSnapshot.tracks : [];
+        const existing = tracks.find((t) => t && t.id === "volume_f1_f12_osd");
+        const prevParams = existing && existing.params && typeof existing.params === "object" ? existing.params : {};
+        const track = {
+          id: "volume_f1_f12_osd",
+          name: useSelection ? "Volumen Teclas Seleccionadas" : "Volumen F1..F12 OSD",
+          scope: "compositor_layer",
+          scope_id: "base",
+          target_mode: "custom_order",
+          leds,
+          region: useSelection ? "keys" : "f_row",
+          effect: "volume_meter",
+          params: {
+            ...prevParams,
+            submode,
+            display_mode: displayMode,
+            colors: [lowCol, midCol, highCol],
+            mute_color: Array.isArray(prevParams.mute_color) ? prevParams.mute_color : [255, 40, 40, 255],
+            fade_in_ms: prevParams.fade_in_ms !== undefined ? Number(prevParams.fade_in_ms) : 80,
+            hold_ms: prevParams.hold_ms !== undefined ? Number(prevParams.hold_ms) : 1800,
+            fade_out_ms: prevParams.fade_out_ms !== undefined ? Number(prevParams.fade_out_ms) : 450,
+          },
+          blend_mode: "alpha",
+          priority: 50,
+          enabled: true,
+          also_fn_layer: alsoFn,
+        };
+        const res = await runAnimationAction(
+          existing
+            ? { action: "update_track", id: "volume_f1_f12_osd", track }
+            : { action: "add_track", track },
+          "animQuickVolApply"
+        );
+        if (res && els.animActionNotice) {
+          els.animActionNotice.textContent = `[VOLUMEN OK] Barra activa${alsoFn ? " (L0 + Fn L1)" : " (L0)"} · Usa Fn+PgUp / Fn+PgDn (0 EEPROM).`;
+        }
+      });
+    }
+    if (els.btnQuickVolDisable) {
+      els.btnQuickVolDisable.addEventListener("click", async () => {
+        const tracks = animSnapshot && Array.isArray(animSnapshot.tracks) ? animSnapshot.tracks : [];
+        const volTracks = tracks.filter((t) => t && t.effect === "volume_meter" && t.enabled);
+        if (!volTracks.length) {
+          if (els.animActionNotice) {
+            els.animActionNotice.textContent = "[VOLUMEN] No hay barra de volumen activa.";
+          }
+          return;
+        }
+        for (const t of volTracks) {
+          await runAnimationAction({ action: "toggle_track", id: t.id, enabled: false }, "animQuickVolDisable");
+        }
+        if (els.animActionNotice) {
+          els.animActionNotice.textContent = "[VOLUMEN APAGADO] Barra de volumen desactivada (0 EEPROM).";
+        }
       });
     }
     if (els.btnStopAllAnimations) {
