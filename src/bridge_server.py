@@ -674,6 +674,8 @@ class BridgeState:
         self._anim_fps: float = 0.0
         self._anim_last_tx_packets: int = 0
         self._anim_frame_seq: int = 0
+        self._anim_was_working: bool = False
+        self._anim_idle_notify_pending: bool = False
         self._last_sse_frame_mono: float = 0.0
         self._last_sse_frame_sig: Any = None
         self._last_audio_snap = AudioVolumeSnapshot(
@@ -1073,6 +1075,13 @@ class BridgeState:
             self._anim_frame_seq += 1
             frame_seq = self._anim_frame_seq
             self._anim_needs_flush = still_animating or (self._anim_dirty_gen != eval_gen)
+            if not still_animating:
+                self._anim_fps = 0.0
+                if self._anim_was_working:
+                    self._anim_idle_notify_pending = True
+            else:
+                self._anim_idle_notify_pending = False
+            self._anim_was_working = bool(still_animating)
             audio_dict = self._last_audio_snap.to_dict()
             audio_sig = (
                 round(float(audio_dict.get("level", 0.0)), 3),
@@ -1080,13 +1089,18 @@ class BridgeState:
                 bool(audio_dict.get("simulated", False)),
                 bool(audio_dict.get("available", False)),
             )
-            fps_val = round(self._anim_fps, 1)
+            fps_val = round(self._anim_fps, 1) if still_animating else 0.0
 
             if emit_sse and self.bus.subscriber_count > 0:
                 due_sse = (now_mono - self._last_sse_frame_mono) >= 0.08
                 sse_pixels = [[px.r, px.g, px.b, px.a] for px in composed_l0]
-                sig = (tuple((px.r, px.g, px.b, px.a) for px in composed_l0), audio_sig)
-                if due_sse and sig != self._last_sse_frame_sig:
+                sig = (
+                    tuple((px.r, px.g, px.b, px.a) for px in composed_l0),
+                    audio_sig,
+                    bool(still_animating),
+                    int(active_count),
+                )
+                if (due_sse or not still_animating) and sig != self._last_sse_frame_sig:
                     self._last_sse_frame_mono = now_mono
                     self._last_sse_frame_sig = sig
                     sse_payload = {
@@ -1100,6 +1114,7 @@ class BridgeState:
                             "target_fps": target_fps,
                             "tx_packets": tx_total,
                             "active_track_count": active_count,
+                            "has_work": bool(still_animating),
                         },
                         "timestamp_utc": utc_now_iso(),
                     }
@@ -1107,6 +1122,16 @@ class BridgeState:
         if sse_payload is not None:
             self.bus.publish("animation_frame", sse_payload)
         return still_animating, sse_payload
+
+    def _publish_animations_status_update(self) -> dict[str, Any]:
+        """Actualiza cache de estado y difunde `animations_updated` fuera de locks."""
+        with self._lock:
+            anim_summary = self._animations_status_summary_locked()
+            self._status_cache["touch_reactive_enabled"] = anim_summary["touch_reactive_enabled"]
+            self._status_cache["animations"] = anim_summary
+        snapshot = self.get_animations_payload()
+        self.bus.publish("animations_updated", snapshot)
+        return snapshot
 
     def _sample_audio_into_engine(self) -> tuple[AudioVolumeSnapshot, bool]:
         """Muestrea audio fuera de locks y actualiza el engine; retorna si cambio."""
@@ -1139,7 +1164,7 @@ class BridgeState:
                 target_fps = max(5, min(60, int(self._anim_engine.target_fps)))
                 has_vol = self._anim_engine.has_volume_tracks()
                 has_work = self._anim_engine.has_continuous_work(now_mono)
-                needs_flush = self._anim_needs_flush
+                needs_flush = self._anim_needs_flush or self._anim_was_working
 
             if has_vol and (now_mono - last_audio_poll_mono >= 0.04 or needs_flush):
                 _, audio_changed = self._sample_audio_into_engine()
@@ -1161,6 +1186,13 @@ class BridgeState:
                 with self._anim_lock:
                     self._anim_fps = ema_fps if has_work else 0.0
                 self._step_animation_tick(now_mono, emit_sse=True)
+                notify_idle = False
+                with self._anim_lock:
+                    if self._anim_idle_notify_pending:
+                        self._anim_idle_notify_pending = False
+                        notify_idle = True
+                if notify_idle:
+                    self._publish_animations_status_update()
                 wait_s = 1.0 / float(target_fps)
             else:
                 last_step_mono = 0.0
@@ -1504,14 +1536,11 @@ class BridgeState:
         fn, flush_sync = entry
         fn(payload)
         if flush_sync:
-            self._step_animation_tick(time.monotonic(), emit_sse=False)
+            self._step_animation_tick(time.monotonic(), emit_sse=True)
+        with self._anim_lock:
+            self._anim_idle_notify_pending = False
         self._anim_wakeup.set()
-        with self._lock:
-            anim_summary = self._animations_status_summary_locked()
-            self._status_cache["touch_reactive_enabled"] = anim_summary["touch_reactive_enabled"]
-            self._status_cache["animations"] = anim_summary
-        snapshot = self.get_animations_payload()
-        self.bus.publish("animations_updated", snapshot)
+        snapshot = self._publish_animations_status_update()
         if action in {"stop_all", "set_touch_reactive", "load_preset"}:
             self.append_log("INFO", "ANIM", f"Accion animaciones RAM: {action}")
         return snapshot

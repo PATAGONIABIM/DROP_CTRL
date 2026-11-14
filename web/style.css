@@ -277,7 +277,8 @@ select {
   gap: 4px;
 }
 
-.field label {
+.field label,
+.field .field-caption {
   font-size: clamp(10px, 0.68vw, 13px);
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -300,6 +301,11 @@ select {
 .select:disabled {
   opacity: 0.52;
   background-color: var(--surface);
+  cursor: not-allowed;
+}
+
+.swatch:disabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 

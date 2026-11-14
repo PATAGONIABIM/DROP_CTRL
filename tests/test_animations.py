@@ -2191,7 +2191,9 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
         self.assertTrue(_wait_until(lambda: self.transport.overlay_pixels[0][f10_idx].a > 0))
         self.assertEqual(self.transport.eeprom_saves, 0)
 
-    def test_sse_emits_animations_updated_and_throttled_animation_frame(self) -> None:
+    def _start_sse_collector(
+        self,
+    ) -> tuple[queue.Queue[tuple[str, float, dict[str, Any]]], threading.Event, threading.Thread]:
         received: queue.Queue[tuple[str, float, dict[str, Any]]] = queue.Queue()
         stop_sse = threading.Event()
 
@@ -2219,20 +2221,22 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
 
         sse_thread = threading.Thread(target=_sse_reader, daemon=True)
         sse_thread.start()
-        try:
-            # Esperar evento inicial status para confirmar suscripcion activa
-            saw_initial = False
-            deadline = time.monotonic() + 2.0
-            while time.monotonic() < deadline:
-                try:
-                    ev, _, _ = received.get(timeout=0.5)
-                    if ev == "status":
-                        saw_initial = True
-                        break
-                except queue.Empty:
-                    pass
-            self.assertTrue(saw_initial)
+        saw_initial = False
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            try:
+                ev, _, _ = received.get(timeout=0.5)
+                if ev in ("hello", "status"):
+                    saw_initial = True
+                    break
+            except queue.Empty:
+                pass
+        self.assertTrue(saw_initial)
+        return received, stop_sse, sse_thread
 
+    def test_sse_emits_animations_updated_and_throttled_animation_frame(self) -> None:
+        received, stop_sse, sse_thread = self._start_sse_collector()
+        try:
             # Activar pista continua para generar animations_updated y multiples animation_frame
             st, _ = _http_post_json(
                 self.port,
@@ -2281,6 +2285,83 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
             gaps = [b - a for a, b in zip(frame_times, frame_times[1:])]
             for gap in gaps:
                 self.assertGreaterEqual(gap, 0.065)
+        finally:
+            stop_sse.set()
+            _http_post_json(self.port, "/api/animations", {"action": "stop_all"})
+            sse_thread.join(timeout=1.5)
+
+    def test_sse_finite_animation_completion_emits_final_settle_frame_and_single_idle_update(self) -> None:
+        st, _ = _http_post_json(
+            self.port,
+            "/api/overlay/apply",
+            {
+                "layer": 0,
+                "auto_enable": True,
+                "updates": {"0": [0, 40, 160, 255]},
+            },
+        )
+        self.assertEqual(st, 200)
+        self.assertEqual(self.transport.overlay_pixels[0][0], RgbaPixel(0, 40, 160, 255))
+
+        received, stop_sse, sse_thread = self._start_sse_collector()
+        try:
+            st, _ = _http_post_json(
+                self.port,
+                "/api/animations",
+                {
+                    "action": "add_track",
+                    "track": {
+                        "id": "finite_once",
+                        "name": "Finite Once",
+                        "scope": "compositor_layer",
+                        "scope_id": "base",
+                        "target_mode": "single_key",
+                        "leds": [0],
+                        "effect": "fade_in_out",
+                        "params": {
+                            "color": [255, 0, 0, 255],
+                            "fade_in_ms": 35,
+                            "hold_ms": 35,
+                            "fade_out_ms": 50,
+                            "once": True,
+                        },
+                        "blend_mode": "alpha",
+                        "enabled": True,
+                    },
+                },
+            )
+            self.assertEqual(st, 200)
+
+            active_updates: list[dict[str, Any]] = []
+            idle_updates: list[dict[str, Any]] = []
+            settle_frames: list[dict[str, Any]] = []
+            idle_seen_at: float | None = None
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                if idle_seen_at is not None and (time.monotonic() - idle_seen_at) >= 0.25:
+                    break
+                try:
+                    ev, ts, pl = received.get(timeout=0.05)
+                except queue.Empty:
+                    continue
+                if ev == "animations_updated":
+                    has_work = bool((pl.get("engine") or {}).get("has_work"))
+                    if has_work:
+                        active_updates.append(pl)
+                    elif active_updates:
+                        idle_updates.append(pl)
+                        if idle_seen_at is None:
+                            idle_seen_at = ts
+                elif ev == "animation_frame":
+                    eng = pl.get("engine") or {}
+                    if not eng.get("has_work"):
+                        settle_frames.append(pl)
+
+            self.assertGreaterEqual(len(active_updates), 1)
+            self.assertEqual(len(idle_updates), 1, f"Se esperaba 1 animations_updated de cierre, got {len(idle_updates)}")
+            self.assertGreaterEqual(len(settle_frames), 1, "Falta animation_frame final al completar pista finita")
+            self.assertEqual(settle_frames[-1]["pixels"][0], [0, 40, 160, 255])
+            self.assertEqual(self.transport.overlay_pixels[0][0], RgbaPixel(0, 40, 160, 255))
         finally:
             stop_sse.set()
             _http_post_json(self.port, "/api/animations", {"action": "stop_all"})
@@ -2764,6 +2845,15 @@ class TestAnimationsUiDecouplingContract(unittest.TestCase):
         ):
             self.assertIn(js_marker, core_js)
 
+        for chk_id in ("animEnabledCheck", "animFadeOnceCheck", "animShiftReverseCheck"):
+            self.assertEqual(
+                len(re.findall(rf'<label[^>]+for="{chk_id}"', lighting)),
+                1,
+                f"Se esperaba un unico <label for={chk_id}> en lighting.html",
+            )
+        self.assertIn(".swatch:disabled", style_css)
+        self.assertIn(".field-caption", style_css)
+
         node_bin = shutil.which("node")
         if node_bin:
             proc = subprocess.run(
@@ -2773,6 +2863,551 @@ class TestAnimationsUiDecouplingContract(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, f"node --check fallo: {proc.stderr}")
+
+    def test_core_js_dom_runtime_behavior(self) -> None:
+        node_bin = shutil.which("node")
+        self.assertIsNotNone(node_bin, "Node.js requerido para validar runtime DOM de web/core.js")
+        core_js_path = (PROJECT_ROOT / "web" / "core.js").as_posix()
+        script = f"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const coreCode = fs.readFileSync({json.dumps(core_js_path)}, "utf8");
+const flushMicrotasks = async () => {{
+  for (let i = 0; i < 12; i += 1) {{
+    await new Promise((r) => setImmediate(r));
+  }}
+}};
+
+function makeClassList(owner) {{
+  const set = new Set();
+  const sync = () => {{ owner._className = Array.from(set).join(" "); }};
+  return {{
+    _resetFrom(val) {{
+      set.clear();
+      for (const tok of String(val || "").split(/\\s+/).filter(Boolean)) set.add(tok);
+    }},
+    add(...args) {{ for (const a of args) set.add(a); sync(); }},
+    remove(...args) {{ for (const a of args) set.delete(a); sync(); }},
+    contains(c) {{ return set.has(c); }},
+    toggle(c, force) {{
+      const next = force === undefined ? !set.has(c) : Boolean(force);
+      if (next) set.add(c); else set.delete(c);
+      sync();
+      return next;
+    }},
+  }};
+}}
+
+function makeEl(tag, id) {{
+  const el = {{
+    tagName: String(tag || "DIV").toUpperCase(),
+    id: id || "",
+    _className: "",
+    _innerHTML: "",
+    textContent: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    type: "",
+    title: "",
+    colSpan: 1,
+    dataset: {{}},
+    children: [],
+    listeners: {{}},
+    style: {{ setProperty(k, v) {{ this[k] = v; }} }},
+  }};
+  el.classList = makeClassList(el);
+  Object.defineProperty(el, "className", {{
+    get() {{ return el._className; }},
+    set(v) {{ el._className = String(v || ""); el.classList._resetFrom(el._className); }},
+  }});
+  Object.defineProperty(el, "innerHTML", {{
+    get() {{ return el._innerHTML; }},
+    set(v) {{ el._innerHTML = String(v || ""); el.children = []; }},
+  }});
+  Object.defineProperty(el, "options", {{
+    get() {{ return el.children; }},
+  }});
+  Object.defineProperty(el, "lastElementChild", {{
+    get() {{ return el.children.length ? el.children[el.children.length - 1] : null; }},
+  }});
+  el.appendChild = (c) => {{ el.children.push(c); return c; }};
+  el.append = (...args) => {{ for (const a of args) el.children.push(a); }};
+  el.prepend = (c) => {{ el.children.unshift(c); return c; }};
+  el.removeChild = (c) => {{
+    const idx = el.children.indexOf(c);
+    if (idx >= 0) el.children.splice(idx, 1);
+  }};
+  el.addEventListener = (type, fn) => {{
+    if (!el.listeners[type]) el.listeners[type] = [];
+    el.listeners[type].push(fn);
+  }};
+  el.dispatchEvent = async (ev) => {{
+    const list = el.listeners[ev.type] || [];
+    for (const fn of list) await fn(ev);
+  }};
+  el.click = () => el.dispatchEvent({{ type: "click" }});
+  el.querySelectorAll = (sel) => {{
+    const out = [];
+    const walk = (node) => {{
+      for (const ch of node.children || []) {{
+        if (sel === ".led-cell" && ch.classList && ch.classList.contains("led-cell")) out.push(ch);
+        else if (sel === "td[colspan]" && ch.tagName === "TD" && Number(ch.colSpan) > 1) out.push(ch);
+        walk(ch);
+      }}
+    }};
+    walk(el);
+    return out;
+  }};
+  el.querySelector = (sel) => el.querySelectorAll(sel)[0] || null;
+  return el;
+}}
+
+function createEnv(pageIds, queryGroups, fetchHandler) {{
+  const byId = new Map();
+  for (const [id, tag, init] of pageIds) {{
+    const el = makeEl(tag || "DIV", id);
+    if (init) Object.assign(el, init);
+    byId.set(id, el);
+  }}
+  const qMap = queryGroups || {{}};
+  let lastEs = null;
+  class MockES {{
+    constructor(url) {{
+      this.url = url;
+      this.listeners = {{}};
+      this.closed = false;
+      lastEs = this;
+    }}
+    addEventListener(name, fn) {{
+      if (!this.listeners[name]) this.listeners[name] = [];
+      this.listeners[name].push(fn);
+    }}
+    close() {{ this.closed = true; }}
+    emit(name, data) {{
+      const ev = {{ data: JSON.stringify(data) }};
+      for (const fn of this.listeners[name] || []) fn(ev);
+    }}
+  }}
+  const document = {{
+    activeElement: null,
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => makeEl(tag, ""),
+    querySelectorAll: (sel) => qMap[sel] || [],
+  }};
+  const windowObj = {{}};
+  const sandbox = {{
+    window: windowObj,
+    document,
+    EventSource: MockES,
+    fetch: fetchHandler,
+    AbortController,
+    URL,
+    Blob,
+    Set,
+    Map,
+    Array,
+    Object,
+    Number,
+    String,
+    Boolean,
+    Math,
+    JSON,
+    Promise,
+    Error,
+    setTimeout,
+    clearTimeout,
+    console,
+  }};
+  vm.createContext(sandbox);
+  vm.runInContext(coreCode, sandbox);
+  return {{
+    CtrlStudio: windowObj.CtrlStudio,
+    byId,
+    qMap,
+    getEventSource: () => lastEs,
+  }};
+}}
+
+const layoutPayload = {{
+  width: 15,
+  height: 6,
+  leds: Array.from({{ length: 119 }}, (_, i) => ({{
+    led: i,
+    label: i === 0 ? "ESC" : `K${{i}}`,
+    x: (i % 15) * 18,
+    y: Math.floor(i / 15) * 18,
+    w: 16,
+    h: 16,
+    zone: i < 87 ? "key" : "underglow",
+  }})),
+  regions: {{
+    keys: Array.from({{ length: 87 }}, (_, i) => i),
+    underglow: Array.from({{ length: 32 }}, (_, i) => 87 + i),
+  }},
+}};
+
+const emptyPixels = () => Array.from({{ length: 119 }}, () => [0, 0, 0, 0]);
+
+async function testHubStaticRestoreAndRaceGuard() {{
+  let overlayPixels = emptyPixels();
+  overlayPixels[0] = [10, 20, 30, 255];
+  let holdResolve = null;
+  let holdNextOverlay = false;
+
+  const env = createEnv(
+    [["kbdGrid", "DIV"], ["inspector", "DIV"], ["statusBadge", "SPAN"], ["actionNotice", "DIV"]],
+    {{}},
+    async (url) => {{
+      let body = {{}};
+      if (url === "/api/layout") body = layoutPayload;
+      else if (url.startsWith("/api/status")) body = {{ connected: true, active_layer: 0, keyboard: {{ rgb_overlay_supported: true }}, bridge_mode: "live" }};
+      else if (url.startsWith("/api/overlay")) {{
+        if (holdNextOverlay) {{
+          holdNextOverlay = false;
+          await new Promise((res) => {{ holdResolve = res; }});
+        }}
+        body = {{ layer: 0, pixels: overlayPixels }};
+      }}
+      return {{ ok: true, status: 200, statusText: "OK", text: async () => JSON.stringify(body) }};
+    }}
+  );
+  env.CtrlStudio.initHubPage();
+  await flushMicrotasks();
+
+  const es = env.getEventSource();
+  assert(es, "Hub debe abrir SSE");
+
+  // 1) Animacion activa pinta azul->rojo, luego al finalizar animations_updated restaura L0 estatico
+  const animPixels = emptyPixels();
+  animPixels[0] = [255, 0, 0, 255];
+  es.emit("animation_frame", {{
+    pixels: animPixels,
+    engine: {{ has_work: true, active_track_count: 1 }},
+  }});
+  const cell0 = env.byId.get("kbdGrid").querySelectorAll(".led-cell")[0];
+  assert.strictEqual(cell0.dataset.rgba, "255,0,0,255");
+
+  overlayPixels = emptyPixels();
+  overlayPixels[0] = [0, 40, 160, 255];
+  es.emit("animations_updated", {{
+    tracks: [],
+    engine: {{ has_work: false, active_track_count: 0 }},
+  }});
+  await flushMicrotasks();
+  assert.strictEqual(cell0.dataset.rgba, "0,40,160,255");
+
+  // 2) Si llega un animation_frame activo mientras el GET L0 esta en vuelo, NO debe pisar la animacion nueva
+  holdNextOverlay = true;
+  overlayPixels = emptyPixels();
+  overlayPixels[0] = [1, 1, 1, 255];
+  es.emit("animations_updated", {{ tracks: [], engine: {{ has_work: false, active_track_count: 0 }} }});
+  await new Promise((r) => setImmediate(r));
+  const newerAnim = emptyPixels();
+  newerAnim[0] = [9, 9, 9, 255];
+  es.emit("animation_frame", {{
+    pixels: newerAnim,
+    engine: {{ has_work: true, active_track_count: 1 }},
+  }});
+  assert(holdResolve, "La peticion L0 debe quedar pendiente para probar carrera");
+  holdResolve();
+  await flushMicrotasks();
+  assert.strictEqual(cell0.dataset.rgba, "9,9,9,255");
+}}
+
+async function testLightingPageBehaviors() {{
+  const posts = [];
+  const overlayPixels = emptyPixels();
+  const btnNone = makeEl("BUTTON", "");
+  btnNone.dataset.selectZone = "none";
+
+  const env = createEnv(
+    [
+      ["kbdGrid", "DIV"],
+      ["inspector", "DIV"],
+      ["selectionCount", "SPAN"],
+      ["btnAnimUseSelection", "BUTTON"],
+      ["toolMode", "SELECT", {{ value: "select" }}],
+      ["rInput", "INPUT", {{ value: "12" }}],
+      ["gInput", "INPUT", {{ value: "34" }}],
+      ["bInput", "INPUT", {{ value: "56" }}],
+      ["alphaRange", "INPUT", {{ value: "255" }}],
+      ["brightnessSelect", "SELECT", {{ value: "BOOST" }}],
+      ["autoLiveCheck", "INPUT", {{ checked: false }}],
+      ["btnPaintSelected", "BUTTON"],
+      ["btnApply", "BUTTON"],
+      ["animTrackIdInput", "INPUT", {{ value: "" }}],
+      ["animTrackNameInput", "INPUT", {{ value: "Pista" }}],
+      ["animScopeSelect", "SELECT", {{ value: "compositor_layer" }}],
+      ["animScopeIdSelect", "SELECT", {{ value: "base" }}],
+      ["animTargetModeSelect", "SELECT", {{ value: "region" }}],
+      ["animRegionWrap", "DIV"],
+      ["animRegionSelect", "SELECT", {{ value: "underglow" }}],
+      ["animLedOrderWrap", "DIV"],
+      ["animLedOrderText", "INPUT", {{ value: "" }}],
+      ["animLedOrderPreview", "DIV"],
+      ["animEffectSelect", "SELECT", {{ value: "fade_in_out" }}],
+      ["animBlendSelect", "SELECT", {{ value: "alpha" }}],
+      ["animPriorityInput", "INPUT", {{ value: "200" }}],
+      ["animEnabledCheck", "INPUT", {{ checked: true }}],
+      ["animFadeColorInput", "INPUT", {{ value: "#00dcff" }}],
+      ["animFadePeriodInput", "INPUT", {{ value: "2200" }}],
+      ["animFadeMinAlphaInput", "INPUT", {{ value: "24" }}],
+      ["animFadeCurveSelect", "SELECT", {{ value: "sine" }}],
+      ["animFadeRepeatInput", "INPUT", {{ value: "0" }}],
+      ["animFadeInMsInput", "INPUT", {{ value: "" }}],
+      ["animFadeHoldMsInput", "INPUT", {{ value: "" }}],
+      ["animFadeOutMsInput", "INPUT", {{ value: "" }}],
+      ["animFadeOnceCheck", "INPUT", {{ checked: false }}],
+      ["btnSaveAnimationTrack", "BUTTON"],
+      ["btnResetAnimationForm", "BUTTON"],
+      ["animActionNotice", "DIV"],
+      ["animTracksBody", "TBODY"],
+    ],
+    {{ "[data-select-zone]": [btnNone] }},
+    async (url, opts) => {{
+      const parsedBody = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (opts && opts.method === "POST") posts.push({{ url, body: parsedBody }});
+      let res = {{}};
+      if (url === "/api/layout") res = layoutPayload;
+      else if (url.startsWith("/api/status")) res = {{ connected: true, active_layer: 0, keyboard: {{ rgb_overlay_supported: true }}, bridge_mode: "live" }};
+      else if (url.startsWith("/api/overlay/apply")) res = {{ pixels: parsedBody.pixels, tx_packets: 1, estimated_power_pct: 5 }};
+      else if (url.startsWith("/api/overlay")) res = {{ layer: 0, pixels: overlayPixels }};
+      else if (url === "/api/layers") res = {{ hardware_layers: [{{ layer: 0, enabled: true }}], compositor_layers: [{{ name: "base" }}] }};
+      else if (url === "/api/compositor") res = {{ presets: {{ builtin: [], saved: [] }} }};
+      else if (url === "/api/animations") {{
+        res = opts && opts.method === "POST"
+          ? {{ tracks: parsedBody && parsedBody.track ? [parsedBody.track] : [], engine: {{ has_work: false }}, audio: {{}}, touch_reactive_enabled: false }}
+          : {{ tracks: [], engine: {{ has_work: false }}, audio: {{}}, touch_reactive_enabled: false }};
+      }}
+      return {{ ok: true, status: 200, statusText: "OK", text: async () => JSON.stringify(res) }};
+    }}
+  );
+  env.CtrlStudio.initLightingPage();
+  await flushMicrotasks();
+
+  const scopeSel = env.byId.get("animScopeSelect");
+  const scopeIdSel = env.byId.get("animScopeIdSelect");
+  const modeSel = env.byId.get("animTargetModeSelect");
+  const regSel = env.byId.get("animRegionSelect");
+  const orderText = env.byId.get("animLedOrderText");
+  const orderPrev = env.byId.get("animLedOrderPreview");
+  const saveBtn = env.byId.get("btnSaveAnimationTrack");
+  const notice = env.byId.get("animActionNotice");
+
+  // 1) syncAnimScopeIds no filtra scope_id anterior al cambiar scope
+  scopeSel.value = "hardware_layer";
+  await scopeSel.dispatchEvent({{ type: "change" }});
+  assert.deepStrictEqual(scopeIdSel.options.map((o) => o.value), ["1", "2", "3", "4", "5", "6", "7"]);
+  assert.strictEqual(scopeIdSel.value, "1");
+  scopeIdSel.value = "3";
+
+  scopeSel.value = "alert_rule";
+  await scopeSel.dispatchEvent({{ type: "change" }});
+  assert.deepStrictEqual(scopeIdSel.options.map((o) => o.value), ["alert"]);
+  assert.strictEqual(scopeIdSel.value, "alert");
+
+  scopeSel.value = "whatsapp_rule";
+  await scopeSel.dispatchEvent({{ type: "change" }});
+  assert.deepStrictEqual(scopeIdSel.options.map((o) => o.value), ["whatsapp"]);
+  assert.strictEqual(scopeIdSel.value, "whatsapp");
+
+  scopeSel.value = "hardware_layer";
+  await scopeSel.dispatchEvent({{ type: "change" }});
+  scopeIdSel.value = "3";
+  scopeSel.value = "compositor_layer";
+  await scopeSel.dispatchEvent({{ type: "change" }});
+  assert(!scopeIdSel.options.some((o) => o.value === "3"), "No debe filtrar scope_id 3 de hardware_layer");
+  assert.strictEqual(scopeIdSel.value, "base");
+
+  // 2) custom_order + region=f_row no es sombreado por selected=[0]
+  modeSel.value = "custom_order";
+  await modeSel.dispatchEvent({{ type: "change" }});
+  regSel.value = "f_row";
+  await regSel.dispatchEvent({{ type: "change" }});
+  orderText.value = "";
+  assert(orderPrev.textContent.includes("Orden por region f_row"), orderPrev.textContent);
+  posts.length = 0;
+  await saveBtn.click();
+  assert.strictEqual(posts.length, 1);
+  assert.strictEqual(posts[0].body.track.target_mode, "custom_order");
+  assert.strictEqual(posts[0].body.track.region, "f_row");
+  assert.deepStrictEqual(posts[0].body.track.leds, []);
+
+  // 3) multi_key con seleccion vacia avisa en UI y no envia POST invalido
+  modeSel.value = "multi_key";
+  await modeSel.dispatchEvent({{ type: "change" }});
+  await btnNone.click();
+  posts.length = 0;
+  await saveBtn.click();
+  assert.strictEqual(posts.length, 0);
+  assert(notice.textContent.includes("Selecciona teclas en el lienzo"), notice.textContent);
+
+  // 4) multi_key preserva orden exacto de clic [42, 7, 19, 3] y clampInt("", ...) usa fallback
+  const cells = env.byId.get("kbdGrid").querySelectorAll(".led-cell");
+  await cells[42].dispatchEvent({{ type: "click", shiftKey: false, ctrlKey: false, metaKey: false }});
+  for (const idx of [7, 19, 3]) {{
+    await cells[idx].dispatchEvent({{ type: "click", shiftKey: false, ctrlKey: true, metaKey: false }});
+  }}
+  env.byId.get("animFadeMinAlphaInput").value = "";
+  env.byId.get("animPriorityInput").value = "";
+  posts.length = 0;
+  await saveBtn.click();
+  assert.strictEqual(posts.length, 1);
+  assert.deepStrictEqual(posts[0].body.track.leds, [42, 7, 19, 3]);
+  assert.strictEqual(posts[0].body.track.region, "");
+  assert.strictEqual(posts[0].body.track.params.min_alpha, 24);
+  assert.strictEqual(posts[0].body.track.priority, 200);
+
+  // 5) draftDirty protege borrador sin guardar cuando animations_updated sincroniza L0 tras detener
+  await cells[5].dispatchEvent({{ type: "click", shiftKey: false, ctrlKey: false, metaKey: false }});
+  await env.byId.get("btnPaintSelected").click();
+  const es = env.getEventSource();
+  es.emit("animations_updated", {{ tracks: [], engine: {{ has_work: false, active_track_count: 0 }} }});
+  await flushMicrotasks();
+  posts.length = 0;
+  await env.byId.get("btnApply").click();
+  const applyReq = posts.find((p) => p.url === "/api/overlay/apply");
+  assert(applyReq, "Debe enviar apply");
+  assert.deepStrictEqual(applyReq.body.pixels[5], [12, 34, 56, 255]);
+}}
+
+async function testAlertsRuleAnimationRoundTrip() {{
+  const posts = [];
+  const rules = [
+    {{
+      id: "r_nested",
+      name: "Nested Fade",
+      trigger_type: "process_exit",
+      process_match: "pytest.exe",
+      priority: 310,
+      enabled: true,
+      animation: {{
+        effect: "fade_in_out",
+        params: {{ period_ms: 1450, color_b: [17, 34, 51, 255], min_alpha: 0, curve: "sine", repeat_count: 3 }},
+      }},
+    }},
+    {{
+      id: "r_flat",
+      name: "Flat OnOff",
+      trigger_type: "process_exit",
+      process_match: "build.exe",
+      priority: 305,
+      enabled: true,
+      animation: {{
+        effect: "on_off",
+        on_ms: 250,
+        off_ms: 350,
+        color_off: [68, 85, 102, 255],
+        repeat_count: 2,
+      }},
+    }},
+  ];
+
+  const env = createEnv(
+    [
+      ["alertRuleIdInput", "INPUT"],
+      ["alertRuleNameInput", "INPUT"],
+      ["alertTriggerSelect", "SELECT", {{ value: "process_exit" }}],
+      ["alertProcessInput", "INPUT"],
+      ["alertTitleInput", "INPUT"],
+      ["alertEventKeyInput", "INPUT"],
+      ["alertExitFilterSelect", "SELECT", {{ value: "any" }}],
+      ["alertSeveritySelect", "SELECT", {{ value: "info" }}],
+      ["alertPriorityInput", "INPUT", {{ value: "320" }}],
+      ["alertTtlInput", "INPUT", {{ value: "0" }}],
+      ["alertBrightnessSelect", "SELECT", {{ value: "" }}],
+      ["alertAutoClearCheck", "INPUT", {{ checked: true }}],
+      ["alertEnabledCheck", "INPUT", {{ checked: true }}],
+      ["alertAnimEffectSelect", "SELECT", {{ value: "" }}],
+      ["alertAnimUseColorBCheck", "INPUT", {{ checked: false }}],
+      ["alertAnimColorBInput", "INPUT", {{ value: "#ff9500" }}],
+      ["alertAnimSpeedInput", "INPUT", {{ value: "900" }}],
+      ["alertAnimRepeatInput", "INPUT", {{ value: "0" }}],
+      ["btnSaveAlertRule", "BUTTON"],
+      ["alertRulesTableBody", "TBODY"],
+    ],
+    {{}},
+    async (url, opts) => {{
+      const parsedBody = opts && opts.body ? JSON.parse(opts.body) : null;
+      if (opts && opts.method === "POST") posts.push({{ url, body: parsedBody }});
+      let res = {{}};
+      if (url === "/api/layout") res = layoutPayload;
+      else if (url.startsWith("/api/status")) res = {{ connected: true, active_layer: 0, keyboard: {{ rgb_overlay_supported: true }}, bridge_mode: "live" }};
+      else if (url.startsWith("/api/overlay")) res = {{ layer: 0, pixels: emptyPixels() }};
+      else if (url.startsWith("/api/alerts/rule")) res = {{ enabled: true, rules, saved_rule: parsedBody || rules[0], watches: [], history: [], processes: [], active_alert: null }};
+      else if (url.startsWith("/api/alerts")) res = {{ enabled: true, rules, watches: [], history: [], processes: [], active_alert: null }};
+      return {{ ok: true, status: 200, statusText: "OK", text: async () => JSON.stringify(res) }};
+    }}
+  );
+  env.CtrlStudio.initAlertsPage();
+  await flushMicrotasks();
+
+  const rows = env.byId.get("alertRulesTableBody").children;
+  assert.strictEqual(rows.length, 2);
+  const findEditBtn = (row) => row.children[4].children[0].children.find((b) => b.textContent === "EDITAR");
+
+  // Nested params round-trip
+  await findEditBtn(rows[0]).click();
+  assert.strictEqual(env.byId.get("alertAnimEffectSelect").value, "fade_in_out");
+  assert.strictEqual(env.byId.get("alertAnimSpeedInput").value, "1450");
+  assert.strictEqual(env.byId.get("alertAnimRepeatInput").value, "3");
+  assert.strictEqual(env.byId.get("alertAnimColorBInput").value, "#112233");
+  posts.length = 0;
+  await env.byId.get("btnSaveAlertRule").click();
+  assert.strictEqual(posts[0].url, "/api/alerts/rule");
+  assert.deepStrictEqual(posts[0].body.animation, {{
+    effect: "fade_in_out",
+    period_ms: 1450,
+    min_alpha: 0,
+    curve: "sine",
+    repeat_count: 3,
+    color_b: [17, 34, 51, 255],
+  }});
+
+  // Flat spec round-trip
+  await findEditBtn(rows[1]).click();
+  assert.strictEqual(env.byId.get("alertAnimEffectSelect").value, "on_off");
+  assert.strictEqual(env.byId.get("alertAnimSpeedInput").value, "600");
+  assert.strictEqual(env.byId.get("alertAnimRepeatInput").value, "2");
+  assert.strictEqual(env.byId.get("alertAnimColorBInput").value, "#445566");
+  posts.length = 0;
+  await env.byId.get("btnSaveAlertRule").click();
+  assert.deepStrictEqual(posts[0].body.animation, {{
+    effect: "on_off",
+    on_ms: 300,
+    off_ms: 300,
+    edge_ms: 20,
+    repeat_count: 2,
+    color_off: [68, 85, 102, 255],
+  }});
+}}
+
+(async () => {{
+  await testHubStaticRestoreAndRaceGuard();
+  await testLightingPageBehaviors();
+  await testAlertsRuleAnimationRoundTrip();
+  process.stdout.write("CORE_JS_RUNTIME_OK\\n");
+}})().catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
+"""
+        proc = subprocess.run(
+            [node_bin, "-"],
+            input=script,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(
+            proc.returncode,
+            0,
+            f"Runtime core.js fallo:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+        )
+        self.assertIn("CORE_JS_RUNTIME_OK", proc.stdout)
 
 
 if __name__ == "__main__":

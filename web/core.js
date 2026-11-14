@@ -149,12 +149,16 @@
       }
 
       let speedMs = defSpeed;
-      if (p.period_ms !== undefined && p.period_ms !== null) {
-        speedMs = Math.max(40, Math.round(Number(p.period_ms) || defSpeed));
-      } else if (p.on_ms !== undefined || p.off_ms !== undefined) {
-        speedMs = Math.max(40, Math.round((Number(p.on_ms || 400) + Number(p.off_ms || 400)) || defSpeed));
-      } else if (p.speed !== undefined && p.speed !== null) {
-        const sp = Number(p.speed) || 1;
+      const periodVal = p.period_ms !== undefined && p.period_ms !== null ? p.period_ms : spec.period_ms;
+      const onVal = p.on_ms !== undefined && p.on_ms !== null ? p.on_ms : spec.on_ms;
+      const offVal = p.off_ms !== undefined && p.off_ms !== null ? p.off_ms : spec.off_ms;
+      const speedVal = p.speed !== undefined && p.speed !== null ? p.speed : spec.speed;
+      if (periodVal !== undefined && periodVal !== null) {
+        speedMs = Math.max(40, Math.round(Number(periodVal) || defSpeed));
+      } else if (onVal !== undefined || offVal !== undefined) {
+        speedMs = Math.max(40, Math.round((Number(onVal ?? 400) + Number(offVal ?? 400)) || defSpeed));
+      } else if (speedVal !== undefined && speedVal !== null) {
+        const sp = Number(speedVal) || 1;
         speedMs = Math.max(40, Math.round((eff === "on_off" ? 1000 : 1200) / sp));
       }
       if (cfg.speedInput) cfg.speedInput.value = String(speedMs);
@@ -499,6 +503,46 @@
       mappedByLed: {},
       status: null,
     };
+    let staticSyncInFlight = false;
+    let staticSyncPending = false;
+    let animSyncGen = 0;
+    let lastAnimHasWork = false;
+
+    async function syncStaticOverlayL0(markIdle) {
+      if (markIdle) lastAnimHasWork = false;
+      if (Number(shared.activeLayer || 0) !== 0) return;
+      if (staticSyncInFlight) {
+        staticSyncPending = true;
+        return;
+      }
+      staticSyncInFlight = true;
+      const startGen = animSyncGen;
+      try {
+        const ov = await apiFetch("/api/overlay?layer=0", null, "animStopOverlay");
+        if (
+          ov &&
+          Array.isArray(ov.pixels) &&
+          Number(shared.activeLayer || 0) === 0 &&
+          animSyncGen === startGen &&
+          !lastAnimHasWork
+        ) {
+          shared.pixels = ov.pixels.map((p) => p.slice());
+          updateKeyboardPixels(els.kbdGrid, shared.pixels);
+          updateInspector(shared.selectedLed);
+          if (cb.onStaticOverlaySynced) cb.onStaticOverlaySynced(shared.pixels);
+        }
+      } catch (_err) {
+        // ignore abort/disconnect
+      } finally {
+        staticSyncInFlight = false;
+        if (staticSyncPending) {
+          staticSyncPending = false;
+          if (!lastAnimHasWork && Number(shared.activeLayer || 0) === 0) {
+            syncStaticOverlayL0();
+          }
+        }
+      }
+    }
 
     function showBanner(msg) {
       if (!els.banner) return;
@@ -743,10 +787,25 @@
         if (cb.onUsbReconnected) cb.onUsbReconnected(data);
       },
       onAnimationsUpdated: (data) => {
+        const hasWork = Boolean(data && data.engine && data.engine.has_work);
+        lastAnimHasWork = hasWork;
+        if (hasWork) {
+          animSyncGen += 1;
+          staticSyncPending = false;
+        } else if (Number(shared.activeLayer || 0) === 0) {
+          syncStaticOverlayL0();
+        }
         if (cb.onAnimationsUpdated) cb.onAnimationsUpdated(data);
       },
       onAnimationFrame: (data) => {
         if (data && Array.isArray(data.pixels) && Number(shared.activeLayer || 0) === 0) {
+          const eng = data.engine || {};
+          const frameActive = Boolean(eng.has_work || Number(eng.active_track_count || 0) > 0);
+          lastAnimHasWork = frameActive;
+          if (frameActive) {
+            animSyncGen += 1;
+            staticSyncPending = false;
+          }
           shared.pixels = data.pixels;
           updateKeyboardPixels(els.kbdGrid, shared.pixels);
           updateInspector(shared.selectedLed);
@@ -759,7 +818,7 @@
       onLog: (entry) => prependLog(els.logBody, entry, 120),
     });
 
-    return { shared, showBanner, updateInspector, loadBase, stopOverlay, reconnectUsb };
+    return { shared, showBanner, updateInspector, loadBase, stopOverlay, reconnectUsb, syncStaticOverlayL0 };
   }
 
   function initHubPage() {
@@ -1083,7 +1142,7 @@
     let debounceTimer = null;
     let editingTrackId = null;
     let animSnapshot = null;
-    let syncStaticOverlayInFlight = false;
+    let draftDirty = false;
 
     function syncSelectionCount() {
       if (els.selectionCount) els.selectionCount.textContent = `${selected.size} LED(s)`;
@@ -1091,6 +1150,7 @@
         els.btnAnimUseSelection.textContent = `SELECCION ACTUAL (${selected.size})`;
       }
       highlightSelectionSet(els.kbdGrid, selected);
+      updateAnimOrderPreview();
     }
 
     function ledDisplayLabel(idx) {
@@ -1103,20 +1163,39 @@
 
     function updateAnimOrderPreview() {
       if (!els.animLedOrderPreview) return;
+      const mode = els.animTargetModeSelect ? els.animTargetModeSelect.value : "region";
+      const regionVal = els.animRegionSelect ? els.animRegionSelect.value : "";
       const ordered = parseOrderedLedIndices(els.animLedOrderText ? els.animLedOrderText.value : "");
-      if (!ordered.length) {
-        els.animLedOrderPreview.textContent = "Orden capturado: vacio (usara seleccion del lienzo al guardar).";
+      if (ordered.length) {
+        const preview = ordered.slice(0, 14).map(ledDisplayLabel).join(" -> ");
+        const tail = ordered.length > 14 ? ` -> ... (+${ordered.length - 14})` : "";
+        els.animLedOrderPreview.textContent = `Orden capturado (${ordered.length} LEDs): ${preview}${tail}`;
         return;
       }
-      const preview = ordered.slice(0, 14).map(ledDisplayLabel).join(" -> ");
-      const tail = ordered.length > 14 ? ` -> ... (+${ordered.length - 14})` : "";
-      els.animLedOrderPreview.textContent = `Orden capturado (${ordered.length} LEDs): ${preview}${tail}`;
+      if (mode === "custom_order") {
+        if (regionVal && ANIM_LED_REGIONS[regionVal]) {
+          const regLeds = ANIM_LED_REGIONS[regionVal];
+          const preview = regLeds.slice(0, 14).map(ledDisplayLabel).join(" -> ");
+          const tail = regLeds.length > 14 ? ` -> ... (+${regLeds.length - 14})` : "";
+          els.animLedOrderPreview.textContent = `Orden por region ${regionVal} (${regLeds.length} LEDs): ${preview}${tail}`;
+        } else {
+          els.animLedOrderPreview.textContent = "Orden personalizado: indica indices o elige una region valida.";
+        }
+        return;
+      }
+      if (mode === "single_key") {
+        const cur = ctrl.shared.selectedLed ?? anchorLed ?? 0;
+        els.animLedOrderPreview.textContent = `Orden vacio: usara tecla actual (${ledDisplayLabel(cur)}) al guardar.`;
+        return;
+      }
+      els.animLedOrderPreview.textContent = `Orden capturado: vacio (usara seleccion del lienzo: ${selected.size} LED(s)).`;
     }
 
     function syncAnimScopeIds(preferredId) {
       if (!els.animScopeSelect || !els.animScopeIdSelect) return;
       const scope = els.animScopeSelect.value || "compositor_layer";
-      const prev = preferredId !== undefined && preferredId !== null
+      const hasExplicit = preferredId !== undefined && preferredId !== null && String(preferredId).trim() !== "";
+      const desired = hasExplicit
         ? String(preferredId)
         : String(els.animScopeIdSelect.value || "");
       let options = [];
@@ -1147,8 +1226,8 @@
       } else if (scope === "window_rule") {
         options = [{ value: "app_profile", label: "app_profile (ventanas)" }];
       }
-      if (prev && !options.some((o) => o.value === prev)) {
-        options.push({ value: prev, label: prev });
+      if (hasExplicit && !options.some((o) => o.value === desired)) {
+        options.push({ value: desired, label: desired });
       }
       els.animScopeIdSelect.innerHTML = "";
       for (const opt of options) {
@@ -1157,8 +1236,8 @@
         el.textContent = opt.label;
         els.animScopeIdSelect.appendChild(el);
       }
-      if (prev && options.some((o) => o.value === prev)) {
-        els.animScopeIdSelect.value = prev;
+      if (desired && options.some((o) => o.value === desired)) {
+        els.animScopeIdSelect.value = desired;
       } else if (options.length) {
         els.animScopeIdSelect.value = options[0].value;
       }
@@ -1170,6 +1249,8 @@
       const showOrder = mode === "single_key" || mode === "multi_key" || mode === "custom_order";
       if (els.animRegionWrap) els.animRegionWrap.classList.toggle("is-hidden", !showRegion);
       if (els.animLedOrderWrap) els.animLedOrderWrap.classList.toggle("is-hidden", !showOrder);
+      if (els.animLedOrderPreview) els.animLedOrderPreview.classList.toggle("is-hidden", !showOrder);
+      updateAnimOrderPreview();
     }
 
     function syncAnimEffectVisibility() {
@@ -1182,6 +1263,7 @@
     }
 
     function clampInt(val, min, max, fallback) {
+      if (val === null || val === undefined || String(val).trim() === "") return fallback;
       const n = Number(val);
       if (!Number.isFinite(n)) return fallback;
       return Math.max(min, Math.min(max, Math.round(n)));
@@ -1378,10 +1460,20 @@
       if (targetMode === "single_key") {
         if (!leds.length) leds = [ctrl.shared.selectedLed ?? anchorLed ?? 0];
         leds = [leds[0]];
-      } else if (targetMode === "multi_key" || targetMode === "custom_order") {
+      } else if (targetMode === "multi_key") {
         if (!leds.length) leds = Array.from(selected);
-        if (!leds.length && ANIM_LED_REGIONS[regionVal]) leds = ANIM_LED_REGIONS[regionVal].slice();
-        if (targetMode === "custom_order" && !leds.length) region = regionVal;
+        if (!leds.length) {
+          throw new Error("Selecciona teclas en el lienzo o indica indices LED.");
+        }
+      } else if (targetMode === "custom_order") {
+        if (!leds.length && regionVal && ANIM_LED_REGIONS[regionVal]) {
+          region = regionVal;
+        } else if (!leds.length) {
+          leds = Array.from(selected);
+        }
+        if (!leds.length && !region) {
+          throw new Error("Indica indices LED en orden o elige una region valida.");
+        }
       } else if (targetMode === "all_keys") {
         leds = [];
         region = "keys";
@@ -1609,27 +1701,18 @@
       }
     }
 
-    async function syncStaticOverlayAfterStop() {
-      if (syncStaticOverlayInFlight || activeLayer !== 0) return;
-      syncStaticOverlayInFlight = true;
-      try {
-        const ov = await apiFetch("/api/overlay?layer=0", null, "animStopOverlay");
-        if (ov && Array.isArray(ov.pixels) && activeLayer === 0) {
-          draftPixels = ov.pixels.map((p) => p.slice());
-          ctrl.shared.pixels = draftPixels;
-          updateKeyboardPixels(els.kbdGrid, draftPixels);
-          ctrl.updateInspector(ctrl.shared.selectedLed);
-        }
-      } catch (_err) {
-        // ignore abort/disconnect
-      } finally {
-        syncStaticOverlayInFlight = false;
-      }
-    }
-
     function renderAnimationsSnapshot(snap) {
       if (!snap) return;
       animSnapshot = snap;
+      if (editingTrackId && Array.isArray(snap.tracks)) {
+        if (!snap.tracks.some((t) => t && t.id === editingTrackId)) {
+          editingTrackId = null;
+          if (els.animTrackIdInput) els.animTrackIdInput.disabled = false;
+          if (els.btnSaveAnimationTrack) {
+            els.btnSaveAnimationTrack.textContent = "GUARDAR / ACTIVAR PISTA EN RAM";
+          }
+        }
+      }
       if (els.animTouchReactiveCheck && document.activeElement !== els.animTouchReactiveCheck) {
         els.animTouchReactiveCheck.checked = Boolean(snap.touch_reactive_enabled);
       }
@@ -1658,8 +1741,8 @@
           abortKey || "animAct"
         );
         renderAnimationsSnapshot(res);
-        if (res && res.engine && !res.engine.has_work) {
-          syncStaticOverlayAfterStop();
+        if (res && res.engine && !res.engine.has_work && ctrl && ctrl.syncStaticOverlayL0) {
+          ctrl.syncStaticOverlayL0(true);
         }
         if (els.animActionNotice) {
           els.animActionNotice.textContent = `[RAM ANIM OK] ${body.action} · ${res.engine ? res.engine.active_track_count : 0} pista(s) activa(s).`;
@@ -1895,6 +1978,7 @@
         );
         activeLayer = Number(layer);
         ctrl.shared.activeLayer = activeLayer;
+        draftDirty = false;
         if (res.overlay && Array.isArray(res.overlay.pixels)) {
           draftPixels = res.overlay.pixels.map((p) => p.slice());
           ctrl.shared.pixels = draftPixels;
@@ -1921,6 +2005,7 @@
             activeLayer = Number(res.overlay.layer);
             ctrl.shared.activeLayer = activeLayer;
           }
+          draftDirty = false;
           draftPixels = res.overlay.pixels.map((p) => p.slice());
           ctrl.shared.pixels = draftPixels;
           updateKeyboardPixels(els.kbdGrid, draftPixels);
@@ -1953,6 +2038,7 @@
           },
           "apply"
         );
+        draftDirty = false;
         if (Array.isArray(res.pixels)) {
           draftPixels = res.pixels.map((p) => p.slice());
           ctrl.shared.pixels = draftPixels;
@@ -2017,6 +2103,7 @@
       },
       onLoaded: async (shared) => {
         activeLayer = Number(shared.activeLayer || 0);
+        draftDirty = false;
         draftPixels = shared.pixels.map((p) => p.slice());
         syncSelectionCount();
         const [comp] = await Promise.all([
@@ -2027,9 +2114,10 @@
         if (comp && comp.presets) populatePresets(comp.presets);
       },
       onOverlayUpdated: (data) => {
-        if (Array.isArray(data.pixels)) draftPixels = data.pixels.map((p) => p.slice());
+        if (Array.isArray(data.pixels) && !draftDirty) draftPixels = data.pixels.map((p) => p.slice());
       },
       onPixelsReplaced: (pixels) => {
+        draftDirty = false;
         draftPixels = pixels.map((p) => p.slice());
         fetchLayers(false);
       },
@@ -2039,8 +2127,10 @@
       },
       onAnimationsUpdated: (data) => {
         renderAnimationsSnapshot(data);
-        if (data && data.engine && !data.engine.has_work) {
-          syncStaticOverlayAfterStop();
+      },
+      onStaticOverlaySynced: (pixels) => {
+        if (!draftDirty && Array.isArray(pixels)) {
+          draftPixels = pixels.map((p) => p.slice());
         }
       },
       onAnimationFrame: (data) => {
@@ -2070,6 +2160,7 @@
         if (mode === "brush" || mode === "erase") {
           const px = currentBrushRgba(mode === "erase");
           for (const id of selected) draftPixels[id] = px.slice();
+          draftDirty = true;
           ctrl.shared.pixels = draftPixels;
           updateKeyboardPixels(els.kbdGrid, draftPixels);
           scheduleAutoLive();
@@ -2144,6 +2235,7 @@
       els.btnPaintSelected.addEventListener("click", () => {
         const px = currentBrushRgba(false);
         for (const id of selected) draftPixels[id] = px.slice();
+        draftDirty = true;
         ctrl.shared.pixels = draftPixels;
         updateKeyboardPixels(els.kbdGrid, draftPixels);
         ctrl.updateInspector(ctrl.shared.selectedLed);
@@ -2153,6 +2245,7 @@
     if (els.btnClearSelected) {
       els.btnClearSelected.addEventListener("click", () => {
         for (const id of selected) draftPixels[id] = [0, 0, 0, 0];
+        draftDirty = true;
         ctrl.shared.pixels = draftPixels;
         updateKeyboardPixels(els.kbdGrid, draftPixels);
         ctrl.updateInspector(ctrl.shared.selectedLed);
@@ -2170,6 +2263,7 @@
             { method: "POST", body: { id: els.presetSelect.value, layer: activeLayer } },
             "presetLoad"
           );
+          draftDirty = false;
           if (Array.isArray(res.pixels)) {
             draftPixels = res.pixels.map((p) => p.slice());
             ctrl.shared.pixels = draftPixels;
@@ -2325,6 +2419,7 @@
           if (!Array.isArray(parsed.pixels) || parsed.pixels.length !== 119) {
             throw new Error("El JSON debe incluir 119 pixeles RGBA.");
           }
+          draftDirty = true;
           draftPixels = parsed.pixels.map((p) => p.slice(0, 4));
           ctrl.shared.pixels = draftPixels;
           updateKeyboardPixels(els.kbdGrid, draftPixels);
@@ -2478,6 +2573,7 @@
       });
     }
     if (els.animLedOrderText) els.animLedOrderText.addEventListener("input", updateAnimOrderPreview);
+    if (els.animRegionSelect) els.animRegionSelect.addEventListener("change", updateAnimOrderPreview);
     if (els.animScopeSelect) els.animScopeSelect.addEventListener("change", () => syncAnimScopeIds());
     if (els.animTargetModeSelect) els.animTargetModeSelect.addEventListener("change", syncAnimTargetVisibility);
     if (els.animEffectSelect) els.animEffectSelect.addEventListener("change", syncAnimEffectVisibility);
@@ -2505,7 +2601,15 @@
 
     if (els.btnSaveAnimationTrack) {
       els.btnSaveAnimationTrack.addEventListener("click", async () => {
-        const track = readAnimTrackFromForm();
+        let track = null;
+        try {
+          track = readAnimTrackFromForm();
+        } catch (err) {
+          if (els.animActionNotice) {
+            els.animActionNotice.textContent = `[AVISO ANIM] ${err.message}`;
+          }
+          return;
+        }
         const prevIds = new Set(
           (animSnapshot && Array.isArray(animSnapshot.tracks) ? animSnapshot.tracks : []).map((t) => t.id)
         );
