@@ -26,10 +26,85 @@ from src.bridge_server import (  # noqa: E402
     save_system_settings_store,
 )
 from src.icon import badge_bgra_dwords, badge_rgba, favicon_ico_bytes  # noqa: E402
-from src.startup_lighting import DEFAULT_STARTUP_PRESET, StartupLightingPolicy  # noqa: E402
+from src.startup_lighting import (  # noqa: E402
+    DEFAULT_STARTUP_PRESET,
+    StartupLightingPolicy,
+    StartupLightingVerificationError,
+    capture_startup_lighting_snapshot,
+    neutralize_matrix_config,
+    restore_startup_lighting_snapshot,
+    verify_startup_lighting,
+)
 from src.tray import _create_badge_icon  # noqa: E402
-from src.xap_hid import CtrlV2XapClient  # noqa: E402
+from src.xap_hid import (  # noqa: E402
+    LED_COUNT,
+    OVERLAY_LAYER_COUNT,
+    CtrlV2XapClient,
+    KeyboardRoute,
+    RgbMatrixConfig,
+    RgbMatrixRoute,
+    RgbaPixel,
+    XapDisconnectedError,
+    XapStatus,
+    XapSubsystem,
+)
 from test_xap_hid import FakeXapTransport  # noqa: E402
+
+
+class _FakeStartupTransport(FakeXapTransport):
+    """Transporte falso ampliado para simular fallos por ruta, desconexión y lectura HID alterada."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.connected = True
+        self.route_failures: dict[tuple[int, ...], list[int]] = {}
+        self.corrupt_overlay_read_once: tuple[int, int, RgbaPixel] | None = None
+
+    def disconnect(self) -> None:
+        self.connected = False
+
+    def reconnect(self) -> None:
+        self.connected = True
+
+    def fail_route(
+        self,
+        route: tuple[int, ...],
+        *,
+        status: int = XapStatus.FAILED,
+        times: int = 1,
+    ) -> None:
+        queue = self.route_failures.setdefault(tuple(route), [])
+        queue.extend([status] * max(1, times))
+
+    def query_route(
+        self,
+        routes: tuple[int, ...] | list[int],
+        data: bytes = b"",
+        timeout_ms: int = 1000,
+    ) -> tuple[int, bytes]:
+        if not self.connected:
+            raise XapDisconnectedError("Dispositivo desconectado simulado.")
+        route_key = tuple(routes)
+        failures = self.route_failures.get(route_key)
+        if failures:
+            return failures.pop(0), b""
+        st, raw = super().query_route(routes, data=data, timeout_ms=timeout_ms)
+        if (
+            self.corrupt_overlay_read_once is not None
+            and route_key == (XapSubsystem.KEYBOARD, KeyboardRoute.GET_MULTIPLE_RGB_OVERLAY_LEDS)
+            and st == XapStatus.SUCCESS
+        ):
+            target_layer, target_idx, fake_px = self.corrupt_overlay_read_once
+            layer, count = data[0], data[1]
+            if layer == target_layer:
+                buf = bytearray(raw)
+                for slot in range(count):
+                    if data[2 + slot] == target_idx:
+                        buf[slot * 4 : (slot + 1) * 4] = fake_px.to_bytes()
+                        self.corrupt_overlay_read_once = None
+                        break
+                raw = bytes(buf)
+        return st, raw
 
 
 class TestStartupLightingPolicyAndPersistence(unittest.TestCase):
@@ -251,6 +326,108 @@ class TestSharedIconAndFavicon(unittest.TestCase):
             self.assertNotIn("<style", raw.lower())
             self.assertNotIn("style=", raw.lower())
         self.assertEqual(list(web_dir.glob("*.ico")), [])
+
+
+class TestStartupLightingSnapshot(unittest.TestCase):
+    def test_neutralize_preserves_all_fields_except_enable(self) -> None:
+        cfg = RgbMatrixConfig(enable=True, mode=1, hue=0, sat=0, val=191, speed=7, flags=3)
+        neutral = neutralize_matrix_config(cfg)
+        self.assertFalse(neutral.enable)
+        self.assertEqual(
+            (neutral.mode, neutral.hue, neutral.sat, neutral.val, neutral.speed, neutral.flags),
+            (1, 0, 0, 191, 7, 3),
+        )
+
+    def test_capture_restore_and_verify_against_hid_readback(self) -> None:
+        transport = FakeXapTransport()
+        client = CtrlV2XapClient(transport=transport)
+        client.connect()
+        client.set_rgb_matrix_config(
+            RgbMatrixConfig(enable=True, mode=1, hue=0, sat=0, val=191, speed=7, flags=3),
+            persist=False,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            state = BridgeState(
+                client_factory=lambda: client,
+                interface_probe=lambda *_args: {
+                    "vid": 0x359B,
+                    "pid": 0x0009,
+                    "version": 0x0200,
+                    "usage_page": 0xFF51,
+                    "usage": 0x0058,
+                },
+                all_interfaces_probe=lambda *_args: [],
+                profiles_dir=Path(tmp),
+            )
+            try:
+                original = [RgbaPixel(0, 0, 191, 255)] + [
+                    RgbaPixel.transparent() for _ in range(LED_COUNT - 1)
+                ]
+                state.apply_overlay(
+                    {
+                        "layer": 0,
+                        "master_gain": 0.75,
+                        "pixels": [[p.r, p.g, p.b, p.a] for p in original],
+                    }
+                )
+                expected = list(client.get_all_rgb_overlay_leds(0))
+                snapshot = capture_startup_lighting_snapshot(state, client)
+                self.assertTrue(snapshot.matrix_readable)
+                self.assertAlmostEqual(snapshot.master_gain, state.compositor.master_gain)
+
+                changed = [RgbaPixel(255, 0, 0, 255)] + [
+                    RgbaPixel.transparent() for _ in range(LED_COUNT - 1)
+                ]
+                state.apply_overlay(
+                    {
+                        "layer": 0,
+                        "brightness_mode": "BOOST",
+                        "master_gain": 1.0,
+                        "pixels": [[p.r, p.g, p.b, p.a] for p in changed],
+                    }
+                )
+                client.set_rgb_matrix_config(
+                    neutralize_matrix_config(client.get_rgb_matrix_config()),
+                    persist=False,
+                )
+
+                restore_startup_lighting_snapshot(state, client, snapshot)
+                self.assertEqual(client.get_all_rgb_overlay_leds(0), expected)
+                self.assertEqual(client.get_rgb_matrix_config(), snapshot.rgb_matrix)
+                self.assertAlmostEqual(state.compositor.master_gain, snapshot.master_gain)
+                self.assertEqual(state._brightness_mode, snapshot.brightness_mode)
+                verify_startup_lighting(client, 0, expected, matrix_target=snapshot.rgb_matrix)
+
+                with self.assertRaises(StartupLightingVerificationError):
+                    verify_startup_lighting(client, 0, changed, matrix_target=snapshot.rgb_matrix)
+                self.assertEqual(transport.eeprom_saves, 0)
+            finally:
+                state.close()
+                client.close()
+
+    def test_capture_handles_unreadable_matrix_gracefully(self) -> None:
+        transport = _FakeStartupTransport()
+        transport.fail_route(
+            (XapSubsystem.LIGHTING, 0x04, RgbMatrixRoute.GET_CONFIG),
+            status=XapStatus.FAILED,
+            times=1,
+        )
+        client = CtrlV2XapClient(transport=transport)
+        client.connect()
+        with tempfile.TemporaryDirectory() as tmp:
+            state = BridgeState(
+                client_factory=lambda: client,
+                interface_probe=lambda *_args: None,
+                all_interfaces_probe=lambda *_args: [],
+                profiles_dir=Path(tmp),
+            )
+            try:
+                snapshot = capture_startup_lighting_snapshot(state, client)
+                self.assertFalse(snapshot.matrix_readable)
+                self.assertIsNone(snapshot.rgb_matrix)
+            finally:
+                state.close()
+                client.close()
 
 
 if __name__ == "__main__":
