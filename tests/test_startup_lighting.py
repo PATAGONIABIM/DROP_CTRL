@@ -5,6 +5,8 @@ from __future__ import annotations
 import ctypes
 import json
 from pathlib import Path
+import queue
+import shutil
 import struct
 import sys
 import tempfile
@@ -49,6 +51,13 @@ from src.xap_hid import (  # noqa: E402
     XapSubsystem,
 )
 from test_xap_hid import FakeXapTransport  # noqa: E402
+
+
+def _seed_default_preset(root: Path) -> Path:
+    src_file = PROJECT_ROOT / "profiles" / "lighting_nec_2_capas.json"
+    dst_file = root / "lighting_nec_2_capas.json"
+    shutil.copyfile(src_file, dst_file)
+    return dst_file
 
 
 class _FakeStartupTransport(FakeXapTransport):
@@ -428,6 +437,58 @@ class TestStartupLightingSnapshot(unittest.TestCase):
             finally:
                 state.close()
                 client.close()
+
+
+def _drain_bus(q: queue.Queue) -> list[dict]:
+    events: list[dict] = []
+    while True:
+        try:
+            events.append(q.get_nowait())
+        except queue.Empty:
+            return events
+
+
+class TestSharedPresetApplication(unittest.TestCase):
+    def test_load_preset_and_helper_share_catalog_and_events(self) -> None:
+        transport = FakeXapTransport()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _seed_default_preset(root)
+            state = BridgeState(
+                client_factory=lambda: CtrlV2XapClient(transport=transport),
+                interface_probe=lambda *_args: {
+                    "vid": 0x359B,
+                    "pid": 0x0009,
+                    "version": 0x0200,
+                    "usage_page": 0xFF51,
+                    "usage": 0x0058,
+                },
+                all_interfaces_probe=lambda *_args: [],
+                profiles_dir=root,
+            )
+            sub_id, bus_q = state.bus.subscribe()
+            try:
+                direct = state.load_preset({"id": "lighting_nec_2_capas", "layer": 0})
+                self.assertEqual(direct["preset_id"], "lighting_nec_2_capas")
+                self.assertTrue(direct["preset_title"])
+                ev_direct = [e["event"] for e in _drain_bus(bus_q)]
+                self.assertIn("overlay_updated", ev_direct)
+
+                helper = state._apply_lighting_preset_locked(
+                    "lighting_nec_2_capas",
+                    layer=0,
+                    emit_events=False,
+                )
+                self.assertEqual(helper["preset_id"], direct["preset_id"])
+                self.assertEqual(helper["preset_title"], direct["preset_title"])
+                self.assertEqual(helper["pixels"], direct["pixels"])
+                ev_helper = [e["event"] for e in _drain_bus(bus_q)]
+                self.assertNotIn("overlay_updated", ev_helper)
+                self.assertNotIn("status", ev_helper)
+                self.assertEqual(transport.eeprom_saves, 0)
+            finally:
+                state.bus.unsubscribe(sub_id)
+                state.close()
 
 
 if __name__ == "__main__":

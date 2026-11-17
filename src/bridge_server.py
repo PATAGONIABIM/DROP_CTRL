@@ -2258,7 +2258,12 @@ class BridgeState:
                 "rgb_layer": asdict(rl) if rl is not None else None,
             }
 
-    def apply_overlay(self, payload: dict[str, Any]) -> dict[str, Any]:
+    def apply_overlay(
+        self,
+        payload: dict[str, Any],
+        *,
+        emit_events: bool = True,
+    ) -> dict[str, Any]:
         """Aplica cambios RGBA en RAM por lotes de 57 B respetando presupuesto USB."""
         layer = validate_layer(int(payload.get("layer", self._active_layer)))
         mode = str(payload.get("brightness_mode", self._brightness_mode)).upper()
@@ -2379,7 +2384,7 @@ class BridgeState:
                 self._anim_wakeup.set()
 
             est_power = round(report.final_power_pct, 1)
-            status = self.refresh_status(sync_pixels=False, emit_event=True)
+            status = self.refresh_status(sync_pixels=False, emit_event=emit_events)
             overlay_payload = {
                 "layer": layer,
                 "layer_name": HARDWARE_LAYER_NAMES.get(layer, f"CAPA L{layer}"),
@@ -2393,7 +2398,8 @@ class BridgeState:
                 "pixels": [[px.r, px.g, px.b, px.a] for px in scaled],
                 "mapped_keys": self._mapped_keys_for_layer(layer),
             }
-            self.bus.publish("overlay_updated", overlay_payload)
+            if emit_events:
+                self.bus.publish("overlay_updated", overlay_payload)
             self.append_log(
                 "INFO",
                 "OVERLAY",
@@ -2620,26 +2626,44 @@ class BridgeState:
                 "presets": list_lighting_presets(self.profiles_dir),
             }
 
+    def _apply_lighting_preset_locked(
+        self,
+        preset_id: str,
+        *,
+        layer: int,
+        auto_enable: bool = True,
+        emit_events: bool = True,
+    ) -> dict[str, Any]:
+        with self._lock:
+            loaded = load_lighting_preset(preset_id, profiles_dir=self.profiles_dir)
+            apply_body: dict[str, Any] = {
+                "layer": int(layer),
+                "pixels": [[px.r, px.g, px.b, px.a] for px in loaded["pixels"]],
+                "brightness_mode": loaded["brightness_mode"],
+                "auto_enable": bool(auto_enable),
+            }
+            if loaded["max_power_budget_pct"] is not None:
+                apply_body["budget_pct"] = int(loaded["max_power_budget_pct"])
+            if loaded["master_gain"] is not None:
+                apply_body["master_gain"] = float(loaded["master_gain"])
+
+            result = self.apply_overlay(apply_body, emit_events=emit_events)
+            result["preset_id"] = loaded["id"]
+            result["preset_title"] = loaded["title"]
+            return result
+
     def load_preset(self, payload: dict[str, Any]) -> dict[str, Any]:
         preset_id = str(payload.get("id", "")).strip()
         if not preset_id:
             raise ValueError("Falta 'id' de preset a cargar.")
-        loaded = load_lighting_preset(preset_id, profiles_dir=self.profiles_dir)
-        apply_body: dict[str, Any] = {
-            "layer": int(payload.get("layer", self._active_layer)),
-            "pixels": [[px.r, px.g, px.b, px.a] for px in loaded["pixels"]],
-            "brightness_mode": loaded["brightness_mode"],
-            "auto_enable": bool(payload.get("auto_enable", True)),
-        }
-        if loaded["max_power_budget_pct"] is not None:
-            apply_body["budget_pct"] = int(loaded["max_power_budget_pct"])
-        if loaded["master_gain"] is not None:
-            apply_body["master_gain"] = float(loaded["master_gain"])
-
-        result = self.apply_overlay(apply_body)
-        result["preset_id"] = loaded["id"]
-        result["preset_title"] = loaded["title"]
-        return result
+        with self._lock:
+            target_layer = int(payload.get("layer", self._active_layer))
+        return self._apply_lighting_preset_locked(
+            preset_id,
+            layer=target_layer,
+            auto_enable=bool(payload.get("auto_enable", True)),
+            emit_events=True,
+        )
 
     def commit_overlay_eeprom(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Persiste manualmente RGBOverlay (3817 B) en EEPROM solo bajo confirmacion explicita."""
