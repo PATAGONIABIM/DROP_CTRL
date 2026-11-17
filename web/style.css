@@ -935,6 +935,14 @@ tbody tr:hover {
   background-color: var(--surface);
 }
 
+.system-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: clamp(8px, 0.8vw, 14px);
+  margin-bottom: clamp(10px, 0.9vw, 14px);
+}
+
 /* Distribucion adaptable para todas las resoluciones (laptop -> QHD -> 4K) */
 .workspace-grid {
   display: grid;

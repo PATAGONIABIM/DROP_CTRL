@@ -6,8 +6,10 @@ import ctypes
 import json
 from pathlib import Path
 import queue
+import re
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 import threading
@@ -941,6 +943,221 @@ class TestStartupLightingHttpAndRollback(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=2.0)
+
+
+class TestStartupLightingUiContract(unittest.TestCase):
+    def test_hub_exposes_selector_and_reuses_existing_transport(self) -> None:
+        web_dir = PROJECT_ROOT / "web"
+        index = (web_dir / "index.html").read_text(encoding="utf-8")
+        core = (web_dir / "core.js").read_text(encoding="utf-8")
+        for control_id in (
+            "startupLightingEnabled",
+            "startupLightingPreset",
+            "startupLightingNeutralizeMatrix",
+            "startupLightingState",
+            "startupLightingApply",
+        ):
+            self.assertIn(f'id="{control_id}"', index)
+            self.assertIn(control_id, core)
+        self.assertEqual(index.count('id="systemNotice"'), 1)
+        self.assertIn("/api/presets", core)
+        self.assertIn("/api/system", core)
+        self.assertIn("startup_lighting", core)
+        self.assertIn("system_updated", core)
+        self.assertEqual(core.count("new EventSource"), 1)
+        self.assertNotIn("<style", index.lower())
+        self.assertNotIn("style=", index.lower())
+        self.assertFalse(re.search(r"[\U0001F300-\U0001FAFF]", index))
+
+    def test_core_js_startup_lighting_dom_behavior_via_node(self) -> None:
+        core_path = (PROJECT_ROOT / "web" / "core.js").resolve()
+        node_script = f"""
+const assert = require("assert");
+const fs = require("fs");
+const vm = require("vm");
+
+function makeEl(tag, id, extra) {{
+  const listeners = new Map();
+  const children = [];
+  const el = Object.assign({{
+    tagName: tag,
+    id: id || "",
+    className: "",
+    textContent: "",
+    value: "",
+    checked: false,
+    disabled: false,
+    dataset: {{}},
+    style: {{ setProperty() {{}} }},
+    classList: {{
+      add() {{}},
+      remove() {{}},
+      toggle() {{}},
+    }},
+    get options() {{ return children; }},
+    set innerHTML(val) {{
+      if (val === "") children.length = 0;
+    }},
+    get innerHTML() {{ return ""; }},
+    appendChild(ch) {{ children.push(ch); return ch; }},
+    prepend(ch) {{ children.unshift(ch); }},
+    append(...items) {{ children.push(...items); }},
+    querySelector() {{ return null; }},
+    querySelectorAll() {{ return []; }},
+    addEventListener(type, fn) {{
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    }},
+    async dispatchEvent(ev) {{
+      const list = listeners.get(ev.type) || [];
+      for (const fn of list) await fn(ev);
+    }},
+  }}, extra || {{}});
+  return el;
+}}
+
+const byId = new Map([
+  ["startupLightingEnabled", makeEl("INPUT", "startupLightingEnabled")],
+  ["startupLightingPreset", makeEl("SELECT", "startupLightingPreset")],
+  ["startupLightingNeutralizeMatrix", makeEl("INPUT", "startupLightingNeutralizeMatrix")],
+  ["startupLightingState", makeEl("SPAN", "startupLightingState")],
+  ["startupLightingApply", makeEl("BUTTON", "startupLightingApply")],
+  ["systemNotice", makeEl("P", "systemNotice")],
+  ["trayStatusBadge", makeEl("SPAN", "trayStatusBadge")],
+]);
+
+let failNextPost = false;
+const posts = [];
+let committedSystem = {{
+  autostart_installed: false,
+  tray_enabled: true,
+  tray_visible: false,
+  startup_lighting: {{
+    enabled: true,
+    preset: "lighting_custom_keep",
+    neutralize_rgb_matrix: false,
+    state: "ready",
+    applied: true,
+    connected: true,
+    animation_writes_blocked: false,
+    reason: "aplicado_ram",
+    last_error: "",
+    attempts: 1,
+  }},
+}};
+
+const context = {{
+  console,
+  Map,
+  Set,
+  Array,
+  Object,
+  Number,
+  String,
+  Boolean,
+  JSON,
+  Error,
+  AbortController: class {{
+    constructor() {{ this.signal = {{ aborted: false }}; }}
+    abort() {{ this.signal.aborted = true; }}
+  }},
+  EventSource: class {{
+    constructor() {{}}
+    addEventListener() {{}}
+    close() {{}}
+  }},
+  document: {{
+    getElementById(id) {{ return byId.get(id) || null; }},
+    createElement(tag) {{ return makeEl(tag, ""); }},
+    querySelectorAll() {{ return []; }},
+  }},
+  fetch: async (url, opts) => {{
+    if (url === "/api/presets") {{
+      return {{
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        text: async () => JSON.stringify({{
+          builtin: [{{ id: "diagnostic_boost", title: "Diag" }}],
+          saved: [{{ id: "lighting_nec_2_capas", title: "nec 2 capas" }}],
+        }}),
+      }};
+    }}
+    if (url.startsWith("/api/system") && (!opts || opts.method !== "POST")) {{
+      return {{
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        text: async () => JSON.stringify(committedSystem),
+      }};
+    }}
+    if (url === "/api/system" && opts && opts.method === "POST") {{
+      const parsed = JSON.parse(opts.body);
+      posts.push(parsed);
+      if (failNextPost) {{
+        failNextPost = false;
+        committedSystem = Object.assign({{}}, committedSystem, {{
+          startup_lighting: Object.assign({{}}, committedSystem.startup_lighting, {{
+            last_error: "Lectura HID no coincide",
+          }}),
+        }});
+        return {{
+          ok: false,
+          status: 409,
+          statusText: "Conflict",
+          text: async () => JSON.stringify({{
+            error: "VERIFICACION_FALLIDA",
+            detail: "Lectura HID no coincide",
+          }}),
+        }};
+      }}
+      committedSystem = Object.assign({{}}, committedSystem, {{
+        startup_lighting: Object.assign({{}}, committedSystem.startup_lighting, parsed.startup_lighting),
+      }});
+      return {{
+        ok: true,
+        status: 200,
+        statusText: "OK",
+        text: async () => JSON.stringify(committedSystem),
+      }};
+    }}
+    return {{ ok: true, status: 200, statusText: "OK", text: async () => "{{}}" }};
+  }},
+}};
+context.window = context;
+
+vm.runInNewContext(fs.readFileSync({json.dumps(str(core_path))}, "utf8"), context);
+
+(async () => {{
+  context.CtrlStudio.initHubPage();
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+
+  const sel = byId.get("startupLightingPreset");
+  assert.strictEqual(sel.value, "lighting_custom_keep");
+  assert(sel.options.some((o) => o.textContent === "[PERSONALIZADO] lighting_custom_keep"));
+  assert.strictEqual(byId.get("startupLightingState").textContent, "[ARRANQUE LISTO]");
+
+  // Seleccionar otro preset y simular fallo 409 -> debe revertir al preset comprometido
+  sel.value = "lighting_nec_2_capas";
+  failNextPost = true;
+  await sel.dispatchEvent({{ type: "change" }});
+  for (let i = 0; i < 12; i++) await Promise.resolve();
+
+  assert.strictEqual(posts.length, 1);
+  assert.strictEqual(sel.value, "lighting_custom_keep");
+  assert(byId.get("startupLightingState").textContent.includes("Lectura HID no coincide"));
+}})().catch((err) => {{
+  console.error(err);
+  process.exit(1);
+}});
+"""
+        proc = subprocess.run(
+            ["node", "-e", node_script],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr or proc.stdout)
 
 
 if __name__ == "__main__":

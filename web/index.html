@@ -138,6 +138,24 @@
               <button id="btnHideTray" type="button" class="btn btn-sm">OCULTAR ICONO</button>
               <button id="btnShutdownBridge" type="button" class="btn btn-sm">SALIR / DETENER SERVIDOR</button>
             </div>
+            <div class="system-row">
+              <label class="checkbox-field" for="startupLightingEnabled">
+                <input id="startupLightingEnabled" type="checkbox" checked>
+                ILUMINACION DE ARRANQUE (RAM)
+              </label>
+              <div class="field">
+                <label for="startupLightingPreset">PRESET RAM DE ARRANQUE</label>
+                <select id="startupLightingPreset" class="select"></select>
+              </div>
+              <label class="checkbox-field" for="startupLightingNeutralizeMatrix">
+                <input id="startupLightingNeutralizeMatrix" type="checkbox">
+                NEUTRALIZAR MATRIZ BLANCA
+              </label>
+            </div>
+            <div class="system-row">
+              <span id="startupLightingState" class="badge-status is-muted">[ARRANQUE PENDIENTE]</span>
+              <button id="startupLightingApply" type="button" class="btn btn-sm">REINTENTAR</button>
+            </div>
             <p id="systemNotice" class="action-note" aria-live="polite">
               Ocultar el icono mantiene el puente activo en segundo plano; Salir detiene todo el servicio.
             </p>

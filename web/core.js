@@ -833,10 +833,99 @@
       btnShutdownBridge: document.getElementById("btnShutdownBridge"),
       trayStatusBadge: document.getElementById("trayStatusBadge"),
       systemNotice: document.getElementById("systemNotice"),
+      startupLightingEnabled: document.getElementById("startupLightingEnabled"),
+      startupLightingPreset: document.getElementById("startupLightingPreset"),
+      startupLightingNeutralizeMatrix: document.getElementById("startupLightingNeutralizeMatrix"),
+      startupLightingState: document.getElementById("startupLightingState"),
+      startupLightingApply: document.getElementById("startupLightingApply"),
     });
+
+    let lastSystem = null;
+    let startupPresetsLoaded = false;
+
+    const startupLabels = {
+      pending: "[ARRANQUE PENDIENTE]",
+      ready: "[ARRANQUE LISTO]",
+      degraded: "[ARRANQUE DEGRADADO]",
+      error: "[ARRANQUE ERROR]",
+    };
+
+    function syncStartupPresetOption(cfg) {
+      if (!els.startupLightingPreset || !cfg || !cfg.preset) return;
+      const options = Array.from(els.startupLightingPreset.options || []);
+      if (!options.some((opt) => opt.value === cfg.preset)) {
+        const opt = document.createElement("option");
+        opt.value = cfg.preset;
+        opt.textContent = `[PERSONALIZADO] ${cfg.preset}`;
+        els.startupLightingPreset.appendChild(opt);
+      }
+      els.startupLightingPreset.value = cfg.preset;
+    }
+
+    function renderStartupLighting(cfg) {
+      if (!cfg) return;
+      if (els.startupLightingEnabled) {
+        els.startupLightingEnabled.checked = Boolean(cfg.enabled);
+      }
+      if (els.startupLightingNeutralizeMatrix) {
+        els.startupLightingNeutralizeMatrix.checked = Boolean(cfg.neutralize_rgb_matrix);
+      }
+      if (els.startupLightingState) {
+        const base = startupLabels[cfg.state] || "[ARRANQUE DESCONOCIDO]";
+        const label = cfg.state === "ready" && !cfg.applied ? "[ARRANQUE DESACTIVADO]" : base;
+        els.startupLightingState.textContent = cfg.last_error ? `${label} · ${cfg.last_error}` : label;
+        els.startupLightingState.className =
+          cfg.state === "ready" || cfg.state === "degraded"
+            ? "badge-status is-solid"
+            : "badge-status is-muted";
+      }
+      syncStartupPresetOption(cfg);
+    }
+
+    async function loadStartupLightingPresets() {
+      try {
+        const presets = await apiFetch("/api/presets", null, "startupPresets");
+        if (!els.startupLightingPreset || !presets) return;
+        els.startupLightingPreset.innerHTML = "";
+        for (const p of presets.builtin || []) {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = `[BASE] ${p.title}`;
+          els.startupLightingPreset.appendChild(opt);
+        }
+        for (const p of presets.saved || []) {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent = `[GUARDADO] ${p.title}`;
+          els.startupLightingPreset.appendChild(opt);
+        }
+        startupPresetsLoaded = true;
+        const cfg = lastSystem && lastSystem.startup_lighting;
+        if (cfg) syncStartupPresetOption(cfg);
+      } catch (_err) {
+        /* silenciar abortos; renderStartupLighting conserva el preset comprometido */
+      }
+    }
+
+    function startupLightingBody() {
+      return {
+        startup_lighting: {
+          enabled: Boolean(els.startupLightingEnabled && els.startupLightingEnabled.checked),
+          preset: String(els.startupLightingPreset ? els.startupLightingPreset.value : ""),
+          neutralize_rgb_matrix: Boolean(
+            els.startupLightingNeutralizeMatrix && els.startupLightingNeutralizeMatrix.checked
+          ),
+        },
+      };
+    }
+
+    function applyStartupLighting() {
+      return updateSystem(startupLightingBody(), "[CONFIGURACION DE ARRANQUE APLICADA]");
+    }
 
     function renderSystem(sys) {
       if (!sys) return;
+      lastSystem = sys;
       if (els.autostartCheck) {
         els.autostartCheck.checked = Boolean(sys.autostart_installed);
         els.autostartCheck.disabled = sys.autostart_supported === false;
@@ -860,6 +949,7 @@
           els.trayStatusBadge.className = "badge-status is-muted";
         }
       }
+      renderStartupLighting(sys.startup_lighting);
     }
 
     const ctrl = createSharedController(els, {
@@ -877,7 +967,8 @@
         if (els.systemNotice) els.systemNotice.textContent = labelOk;
       } catch (err) {
         if (err.name === "AbortError") return;
-        if (els.systemNotice) els.systemNotice.textContent = `[ERROR SISTEMA] ${err.message}`;
+        const detail = err.payload && err.payload.detail ? `: ${err.payload.detail}` : "";
+        if (els.systemNotice) els.systemNotice.textContent = `[ERROR SISTEMA] ${err.message}${detail}`;
         await loadSystem();
       }
     }
@@ -886,9 +977,23 @@
       try {
         const sys = await apiFetch("/api/system?refresh=1", {}, "system_get");
         renderSystem(sys);
+        if (!startupPresetsLoaded) {
+          await loadStartupLightingPresets();
+        }
       } catch (_err) {
         /* silenciar abortos */
       }
+    }
+
+    for (const el of [
+      els.startupLightingEnabled,
+      els.startupLightingPreset,
+      els.startupLightingNeutralizeMatrix,
+    ]) {
+      if (el) el.addEventListener("change", applyStartupLighting);
+    }
+    if (els.startupLightingApply) {
+      els.startupLightingApply.addEventListener("click", applyStartupLighting);
     }
 
     if (els.autostartCheck) {
