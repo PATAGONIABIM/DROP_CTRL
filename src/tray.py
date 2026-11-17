@@ -9,6 +9,8 @@ import threading
 from typing import Any, Callable
 import webbrowser
 
+from src.icon import ICON_SIZE, badge_bgra_dwords
+
 WM_NULL = 0x0000
 WM_DESTROY = 0x0002
 WM_CLOSE = 0x0010
@@ -264,7 +266,7 @@ def _setup_win32_apis() -> tuple[Any, Any, Any, Any] | None:
 
 def _create_badge_icon(user32: Any, gdi32: Any, *, connected: bool) -> int:
     """Genera HICON 16x16 de alto contraste en memoria (BGRA DIBSection, sin .ico externo)."""
-    size = 16
+    size = ICON_SIZE
     bmi = _BITMAPINFO()
     bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
     bmi.bmiHeader.biWidth = size
@@ -282,23 +284,8 @@ def _create_badge_icon(user32: Any, gdi32: Any, *, connected: bool) -> int:
         return 0
 
     pixels = (ctypes.c_uint32 * (size * size)).from_address(bits_ptr.value)
-    # Formato BGRA little-endian: 0xAARRGGBB
-    bg = 0xFF141414
-    border = 0xFFFAFAFA if connected else 0xFF8C8C8C
-    accent = 0xFF25D366 if connected else 0xFF666666
-    inner = 0xFFF2F2EE if connected else 0xFF8C8C8C
-
-    for y in range(size):
-        for x in range(size):
-            val = bg
-            if x in (1, size - 2) or y in (1, size - 2):
-                val = border
-            elif 4 <= x <= 11 and 5 <= y <= 10:
-                if x in (4, 5) or y == 5 or y == 10:
-                    val = inner
-            if 10 <= x <= 13 and 10 <= y <= 13:
-                val = accent
-            pixels[y * size + x] = val
+    for index, value in enumerate(badge_bgra_dwords(connected=connected)):
+        pixels[index] = value
 
     mask_bits = (ctypes.c_ubyte * (size * 2))()
     hbm_mask = gdi32.CreateBitmap(size, size, 1, 1, mask_bits)

@@ -85,6 +85,7 @@ from src.config import (
     load_config,
     parse_env_file,
 )
+from src.icon import favicon_ico_bytes
 from src.startup_lighting import StartupLightingPolicy
 from src.xap_hid import (
     HARDWARE_LAYER_NAMES,
@@ -2170,6 +2171,11 @@ class BridgeState:
                     "Drop CTRL v2 no detectado durante reconexion USB manual."
                 )
             return st
+
+    def is_connected_cached(self) -> bool:
+        """Devuelve el último estado de conexión cacheado sin consultar HID."""
+        with self._lock:
+            return bool(self._last_connected is True and self._status_cache.get("connected"))
 
     def get_status(self, *, force_refresh: bool = False) -> dict[str, Any]:
         with self._lock:
@@ -4444,6 +4450,15 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
 
         if route == "/api/events":
             self._handle_sse()
+            return
+
+        if route == "/favicon.ico":
+            connected = self.server.state.is_connected_cached()
+            self._send_bytes(
+                HTTPStatus.OK,
+                "image/x-icon",
+                favicon_ico_bytes(connected=connected),
+            )
             return
 
         self._serve_static(route)
