@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "docs/PLAN_MAESTRO.md": {
-    "mtime": 1794625741.888376,
-    "seen": 1794625765.60676,
-    "ast_hash": "23c0361206311db82fd8404975d2c92a",
+    "mtime": 1794882197.3205802,
+    "seen": 1794934654.7568784,
+    "ast_hash": "03cad66c3d2362701bf1460f86c87f49",
     "semantic_hash": ""
   },
   "docs/plantilla.md": {
@@ -84,27 +84,27 @@
     "semantic_hash": ""
   },
   "src/bridge_server.py": {
-    "mtime": 1794625705.810215,
-    "seen": 1794625765.60676,
-    "ast_hash": "d32fbf6b71517b01ab224aa50dead62a",
+    "mtime": 1794934357.063211,
+    "seen": 1794934654.7568784,
+    "ast_hash": "7d3f351aa3e3cbe685fc3d3154a0495e",
     "semantic_hash": ""
   },
   "tests/test_bridge_server.py": {
-    "mtime": 1794581912.3419461,
-    "seen": 1794581940.8370712,
-    "ast_hash": "4781bfedfb0dac93845714435eea2d25",
+    "mtime": 1794934351.0752509,
+    "seen": 1794934654.7568784,
+    "ast_hash": "7c69f8d0a5187b61362a551a2102711a",
     "semantic_hash": ""
   },
   "web/core.js": {
-    "mtime": 1794625707.6238925,
-    "seen": 1794625765.60676,
-    "ast_hash": "5309cb624966cfb3bf3ee8bdf7c9116e",
+    "mtime": 1794934499.98821,
+    "seen": 1794934654.7568784,
+    "ast_hash": "01f2e902ae1a94800a39ba0de9042be5",
     "semantic_hash": ""
   },
   "web/index.html": {
-    "mtime": 1794590822.5729825,
-    "seen": 1794591075.1082997,
-    "ast_hash": "0061b6761607379672c1c2b9b0f7a2f1",
+    "mtime": 1794934496.0092635,
+    "seen": 1794934654.7568784,
+    "ast_hash": "a1a7f671f30277b9b91df9ec4352735a",
     "semantic_hash": ""
   },
   "scripts/smoke_test_etapa3.py": {
@@ -126,15 +126,15 @@
     "semantic_hash": ""
   },
   "web/brightness.html": {
-    "mtime": 1794589085.3686833,
-    "seen": 1794590058.7215433,
-    "ast_hash": "b4b7320a61a1f92c22a14ce4f653765e",
+    "mtime": 1794933742.3158395,
+    "seen": 1794934654.7568784,
+    "ast_hash": "756bf048dc45c7225c6d903d88f2c84c",
     "semantic_hash": ""
   },
   "web/lighting.html": {
-    "mtime": 1794625708.3769195,
-    "seen": 1794625765.60676,
-    "ast_hash": "0e6dcdffdfe84d526ba8e266a3d11eb6",
+    "mtime": 1794933740.6597967,
+    "seen": 1794934654.7568784,
+    "ast_hash": "fa4e24acbf618f10297e8a9b051445b2",
     "semantic_hash": ""
   },
   "profiles/lighting_nec.json": {
@@ -162,9 +162,9 @@
     "semantic_hash": ""
   },
   "tests/test_layers.py": {
-    "mtime": 1794584529.381535,
-    "seen": 1794584857.9930825,
-    "ast_hash": "485b1836fc9b6a1dd80718cf01e830d7",
+    "mtime": 1794934354.7457652,
+    "seen": 1794934654.7568784,
+    "ast_hash": "286c4209a33f207e8e609fab74adff7d",
     "semantic_hash": ""
   },
   "tests/test_window_monitor.py": {
@@ -174,21 +174,21 @@
     "semantic_hash": ""
   },
   "web/profiles.html": {
-    "mtime": 1794598885.885258,
-    "seen": 1794619702.877377,
-    "ast_hash": "cad9b8f77a8ac4f371c61f97fc9e8202",
+    "mtime": 1794933743.9061348,
+    "seen": 1794934654.7568784,
+    "ast_hash": "2a318d9547b59822f61b9973eb22e2b5",
     "semantic_hash": ""
   },
   "profiles/lighting_nec_2_capas.json": {
-    "mtime": 1794623099.0659015,
-    "seen": 1794625765.60676,
-    "ast_hash": "5cb1712316ac64126adda798795ad453",
+    "mtime": 1794860266.5181148,
+    "seen": 1794934654.7568784,
+    "ast_hash": "d65a75854d8ba5c009f1808c4534ce3a",
     "semantic_hash": ""
   },
   "profiles/process_alerts.json": {
-    "mtime": 1794588153.3702672,
-    "seen": 1794588222.645784,
-    "ast_hash": "36a5ca47674494380a413174c6b1ddfd",
+    "mtime": 1794655169.800311,
+    "seen": 1794934654.7568784,
+    "ast_hash": "aba12a86217a638da775e3d30aa2a894",
     "semantic_hash": ""
   },
   "scripts/smoke_test_etapa5.py": {
@@ -210,15 +210,15 @@
     "semantic_hash": ""
   },
   "web/alerts.html": {
-    "mtime": 1794598882.7367342,
-    "seen": 1794619702.877377,
-    "ast_hash": "819e6dfaf80f68a643dca606330d96a4",
+    "mtime": 1794933745.9549017,
+    "seen": 1794934654.7568784,
+    "ast_hash": "7dd23a9691a2d5f0f47877bc1cfbd2de",
     "semantic_hash": ""
   },
   "profiles/whatsapp_config.json": {
-    "mtime": 1794622690.6013613,
-    "seen": 1794625765.60676,
-    "ast_hash": "4d4bed0405281af2e9971a334ec4ee65",
+    "mtime": 1794716830.854753,
+    "seen": 1794934654.7568784,
+    "ast_hash": "816f2d64c393c3699ef8634c48e13d08",
     "semantic_hash": ""
   },
   "scripts/smoke_test_etapa6.py": {
@@ -240,9 +240,9 @@
     "semantic_hash": ""
   },
   "web/whatsapp.html": {
-    "mtime": 1794598884.373891,
-    "seen": 1794619702.877377,
-    "ast_hash": "359bba5b608fa07651d91bc6b14c96fb",
+    "mtime": 1794933747.8824153,
+    "seen": 1794934654.7568784,
+    "ast_hash": "99538236e23ba661c7ece87037517fe3",
     "semantic_hash": ""
   },
   "scripts/install_autostart.ps1": {
@@ -264,9 +264,9 @@
     "semantic_hash": ""
   },
   "src/tray.py": {
-    "mtime": 1794596305.004413,
-    "seen": 1794619702.877377,
-    "ast_hash": "97cedd6f7636d9cc3af6e444ada0966c",
+    "mtime": 1794933723.9516053,
+    "seen": 1794934654.7568784,
+    "ast_hash": "bb74aad5c3f8ae69dd618c48571cc537",
     "semantic_hash": ""
   },
   "tests/test_etapa7_e2e.py": {
@@ -306,9 +306,9 @@
     "semantic_hash": ""
   },
   "tests/test_animations.py": {
-    "mtime": 1794625706.1869342,
-    "seen": 1794625765.60676,
-    "ast_hash": "182ae26241240598afa1930a72b8f7aa",
+    "mtime": 1794934352.6727316,
+    "seen": 1794934654.7568784,
+    "ast_hash": "4c0959f2470ecca6633b71a259a74af3",
     "semantic_hash": ""
   },
   "docs/superpowers/plans/2026-11-13-animation-engine.md": {
@@ -321,6 +321,42 @@
     "mtime": 1794592110.7494276,
     "seen": 1794619702.877377,
     "ast_hash": "894bfdf81053726d4cc56d7cf055550e",
+    "semantic_hash": ""
+  },
+  "profiles/app_profiles.json": {
+    "mtime": 1794819617.124021,
+    "seen": 1794934654.7568784,
+    "ast_hash": "29f04c9cc5f24db590b910d32002d318",
+    "semantic_hash": ""
+  },
+  "src/icon.py": {
+    "mtime": 1794933720.6438005,
+    "seen": 1794934654.7568784,
+    "ast_hash": "ec7ec9b5e3211aaa5b09e5637687a257",
+    "semantic_hash": ""
+  },
+  "src/startup_lighting.py": {
+    "mtime": 1794934106.539416,
+    "seen": 1794934654.7568784,
+    "ast_hash": "e772f018e9d4f4825db84170a3ec5219",
+    "semantic_hash": ""
+  },
+  "tests/test_startup_lighting.py": {
+    "mtime": 1794934525.048661,
+    "seen": 1794934654.7568784,
+    "ast_hash": "e718a3dc9b7bc2abf0e4abddff4adacf",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/plans/2026-11-16-startup-lighting-favicon.md": {
+    "mtime": 1794928673.300288,
+    "seen": 1794934654.7568784,
+    "ast_hash": "ed8e5873fc2adc8867efa2c32a728041",
+    "semantic_hash": ""
+  },
+  "docs/superpowers/specs/2026-11-16-startup-lighting-favicon-design.md": {
+    "mtime": 1794928518.4280417,
+    "seen": 1794934654.7568784,
+    "ast_hash": "9a1b9c1386397b60e3a249897b67068f",
     "semantic_hash": ""
   }
 }
