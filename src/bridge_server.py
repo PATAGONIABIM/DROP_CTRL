@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from email.utils import formatdate
 import hmac
@@ -86,7 +86,15 @@ from src.config import (
     parse_env_file,
 )
 from src.icon import favicon_ico_bytes
-from src.startup_lighting import StartupLightingPolicy
+from src.startup_lighting import (
+    StartupLightingPolicy,
+    StartupLightingState,
+    StartupLightingVerificationError,
+    capture_startup_lighting_snapshot,
+    neutralize_matrix_config,
+    restore_startup_lighting_snapshot,
+    verify_startup_lighting,
+)
 from src.xap_hid import (
     HARDWARE_LAYER_NAMES,
     KEY_LED_COUNT,
@@ -698,9 +706,29 @@ class BridgeState:
         self._autostart_provider = autostart_provider or default_autostart_provider
         self._tray_controller = tray_controller
         self._tray_cli_disabled: bool = False
-        sys_settings = load_system_settings_store(self.profiles_dir)
-        self._tray_enabled: bool = bool(sys_settings.get("tray_enabled", True))
+        self.sys_settings: dict[str, Any] = load_system_settings_store(self.profiles_dir)
+        self._tray_enabled: bool = bool(self.sys_settings.get("tray_enabled", True))
         self._autostart_cache: dict[str, Any] | None = None
+        try:
+            initial_startup_policy = StartupLightingPolicy.from_dict(
+                self.sys_settings.get("startup_lighting", {})
+            )
+        except ValueError:
+            initial_startup_policy = StartupLightingPolicy()
+        self._startup_state = StartupLightingState(
+            status="pending" if initial_startup_policy.enabled else "ready",
+            policy=initial_startup_policy,
+            preset_id="",
+            preset_title="",
+            applied=False,
+            connected=False,
+            animation_writes_blocked=initial_startup_policy.enabled,
+            reason="esperando_primer_hid" if initial_startup_policy.enabled else "desactivado",
+            last_error="",
+            attempts=0,
+        )
+        self._startup_light_resolved: bool = not initial_startup_policy.enabled
+        self._resolving_startup_light: bool = False
 
         # Invariante de bloqueo: adquirir siempre self._lock ANTES que self._anim_lock.
         # Nunca adquirir self._lock mientras se sostiene self._anim_lock ni esperar eventos dentro de locks.
@@ -1090,6 +1118,8 @@ class BridgeState:
         hw_frames: list[tuple[int, list[RgbaPixel], bool]],
     ) -> int:
         """Envia deltas L0 y L1..L7 a RAM del teclado solo cuando cambia el frame o falta sync."""
+        if self._startup_state.animation_writes_blocked:
+            return 0
         if self._last_connected is False:
             return 0
 
@@ -1155,7 +1185,10 @@ class BridgeState:
                 grouped=grouped, suppressed_layers=suppressed
             )
             hw_frames = self._compose_hw_layers_with_animations_locked(grouped)
-            tx_total = self._flush_animation_frames_to_hid_locked(composed_l0, hw_frames)
+            if self._startup_state.animation_writes_blocked:
+                tx_total = 0
+            else:
+                tx_total = self._flush_animation_frames_to_hid_locked(composed_l0, hw_frames)
 
         sse_payload: dict[str, Any] | None = None
         with self._anim_lock:
@@ -1777,6 +1810,191 @@ class BridgeState:
         self._autostart_cache = res
         return dict(res)
 
+    def _startup_state_payload(self) -> dict[str, Any]:
+        state = self._startup_state
+        payload = state.policy.to_dict()
+        payload.update(
+            {
+                "state": state.status,
+                "applied": bool(state.applied),
+                "connected": bool(state.connected),
+                "animation_writes_blocked": bool(state.animation_writes_blocked),
+                "reason": state.reason,
+                "last_error": state.last_error,
+                "attempts": int(state.attempts),
+            }
+        )
+        return payload
+
+    def _resolve_startup_light_locked(self, client: CtrlV2XapClient, ov_supported: bool) -> None:
+        """Resuelve la política de arranque en el primer HID conectado (`prev_connected is None`)."""
+        policy = self._startup_state.policy
+        if not policy.enabled:
+            self._startup_state = replace(
+                self._startup_state,
+                status="ready",
+                applied=False,
+                connected=True,
+                animation_writes_blocked=False,
+                reason="desactivado",
+                last_error="",
+            )
+            self._startup_light_resolved = True
+            with self._anim_lock:
+                self._mark_anim_dirty_locked()
+            self._anim_wakeup.set()
+            return
+        if not ov_supported:
+            self._startup_state = replace(
+                self._startup_state,
+                status="error",
+                connected=True,
+                animation_writes_blocked=True,
+                reason="firmware_sin_rgb_overlay",
+                last_error="Firmware sin soporte RGBOverlay (requiere 1.1.0).",
+                attempts=self._startup_state.attempts + 1,
+            )
+            self._startup_light_resolved = False
+            return
+        try:
+            self._run_startup_light_transaction_locked(
+                client,
+                policy,
+                is_initial=True,
+                emit_events=False,
+            )
+        except Exception:
+            self._startup_light_resolved = False
+
+    def _run_startup_light_transaction_locked(
+        self,
+        client: CtrlV2XapClient,
+        policy: StartupLightingPolicy,
+        *,
+        is_initial: bool,
+        emit_events: bool = True,
+    ) -> dict[str, Any]:
+        """Ejecuta transacción atómica RAM-only: validar -> capturar -> aplicar -> neutralizar -> verificar."""
+        with self._lock:
+            previous = self._startup_state
+            snapshot = capture_startup_lighting_snapshot(self, client)
+            degraded = False
+            matrix_target: RgbMatrixConfig | None = None
+            prev_resolving = self._resolving_startup_light
+            self._resolving_startup_light = True
+            try:
+                if not client.supports_rgb_overlay():
+                    raise XapHidError("Firmware sin soporte RGBOverlay (requiere 1.1.0).")
+
+                result = self._apply_lighting_preset_locked(
+                    policy.preset,
+                    layer=0,
+                    auto_enable=True,
+                    emit_events=False,
+                )
+                effective = [RgbaPixel(*px) for px in result["pixels"]]
+
+                if policy.neutralize_rgb_matrix:
+                    if not snapshot.matrix_readable or snapshot.rgb_matrix is None:
+                        if is_initial:
+                            degraded = True
+                        else:
+                            raise StartupLightingVerificationError(
+                                "No se pudo leer la matriz RGB para neutralizar."
+                            )
+                    else:
+                        current = snapshot.rgb_matrix
+                        matrix_target = (
+                            neutralize_matrix_config(current)
+                            if current.enable
+                            else current
+                        )
+                        if current.enable:
+                            client.set_rgb_matrix_config(matrix_target, persist=False)
+
+                verify_startup_lighting(
+                    client,
+                    0,
+                    effective,
+                    matrix_target=matrix_target,
+                )
+
+                new_status = "degraded" if degraded else "ready"
+                self._startup_state = replace(
+                    previous,
+                    status=new_status,
+                    policy=policy,
+                    preset_id=result["preset_id"],
+                    preset_title=result["preset_title"],
+                    applied=True,
+                    connected=True,
+                    animation_writes_blocked=False,
+                    reason="matriz_no_consultable" if degraded else "aplicado_ram",
+                    last_error="",
+                    attempts=previous.attempts + 1,
+                )
+                self._startup_light_resolved = True
+
+                with self._anim_lock:
+                    self._mark_anim_dirty_locked()
+                self._anim_wakeup.set()
+
+                if not is_initial:
+                    self.sys_settings["startup_lighting"] = policy.to_dict()
+                    save_system_settings_store(self.sys_settings, self.profiles_dir)
+
+                self.append_log(
+                    "WARN" if degraded else "INFO",
+                    "STARTUP",
+                    f"Iluminacion arranque RAM ({new_status}): preset={result['preset_id']}"
+                    + (" | matriz neutralizada" if matrix_target is not None else ""),
+                )
+                payload = self.get_system_payload(refresh=False)
+                if emit_events:
+                    self.bus.publish("system_updated", payload)
+                    self.bus.publish("status", self.get_status(force_refresh=False))
+                return payload
+            except Exception as exc:
+                try:
+                    restore_startup_lighting_snapshot(self, client, snapshot)
+                except Exception as restore_exc:  # pragma: no cover - diagnóstico
+                    self.append_log(
+                        "WARN",
+                        "STARTUP",
+                        f"Fallo parcial del rollback: {restore_exc}",
+                    )
+                if isinstance(exc, (XapDeviceNotFoundError, XapDisconnectedError)):
+                    self._drop_client()
+                    self._last_connected = False
+                if previous.status in ("ready", "degraded"):
+                    self._startup_state = replace(
+                        previous,
+                        last_error=str(exc),
+                        attempts=previous.attempts + 1,
+                    )
+                else:
+                    self._startup_state = replace(
+                        previous,
+                        status="error",
+                        animation_writes_blocked=True,
+                        reason="transaccion_fallida",
+                        last_error=str(exc),
+                        attempts=previous.attempts + 1,
+                    )
+                self._startup_light_resolved = self._startup_state.status in ("ready", "degraded")
+                self.append_log(
+                    "ERROR",
+                    "STARTUP",
+                    f"Transaccion de arranque revertida ({self._startup_state.status}): {exc}",
+                )
+                if emit_events:
+                    payload = self.get_system_payload(refresh=False)
+                    self.bus.publish("system_updated", payload)
+                    self.bus.publish("status", self.get_status(force_refresh=False))
+                raise
+            finally:
+                self._resolving_startup_light = prev_resolving
+
     def get_system_payload(self, *, refresh: bool = False) -> dict[str, Any]:
         with self._lock:
             auto = self._query_autostart_info(refresh=refresh)
@@ -1795,23 +2013,46 @@ class BridgeState:
                 "tray_visible": tray_visible,
                 "tray_disabled_by_cli": self._tray_cli_disabled,
                 "bridge_url": f"http://{self.config.host}:{self.config.port}/",
+                "startup_lighting": self._startup_state_payload(),
             }
 
     def update_system_settings(self, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Habilita o deshabilita el autoarranque Windows y el icono de bandeja sin cerrar el puente."""
+        """Actualiza autoarranque, bandeja y política de iluminación RAM con rollback atómico."""
         opts = payload or {}
         if not isinstance(opts, dict):
             raise ValueError("Payload de sistema debe ser un objeto JSON.")
 
+        has_startup = "startup_lighting" in opts and opts["startup_lighting"] is not None
+        if "startup_lighting" in opts and opts["startup_lighting"] is not None and not isinstance(opts["startup_lighting"], dict):
+            raise ValueError("startup_lighting debe ser un objeto.")
+
         controller_to_start = None
         controller_to_stop = None
         log_messages: list[str] = []
+        rollback_exc: Exception | None = None
 
         with self._lock:
+            new_policy = (
+                self._startup_state.policy.merged(opts["startup_lighting"])
+                if has_startup
+                else self._startup_state.policy
+            )
+            prev_tray_enabled = self._tray_enabled
+            prev_sys_settings = dict(self.sys_settings)
+            prev_autostart_cache = (
+                dict(self._autostart_cache) if self._autostart_cache is not None else None
+            )
+            autostart_changed = False
+            prev_autostart_installed = False
+
             if "autostart" in opts:
+                prev_autostart_installed = bool(
+                    self._query_autostart_info(refresh=False).get("installed", False)
+                )
                 want_auto = bool(opts["autostart"])
                 res = dict(self._autostart_provider("install" if want_auto else "uninstall"))
                 self._autostart_cache = res
+                autostart_changed = True
                 actual = bool(res.get("installed", want_auto))
                 log_messages.append(
                     f"Autoarranque silencioso Windows {'ACTIVADO' if actual else 'DESACTIVADO'}"
@@ -1825,10 +2066,7 @@ class BridgeState:
 
             if want_tray is not None:
                 self._tray_enabled = want_tray
-                save_system_settings_store(
-                    {"tray_enabled": self._tray_enabled},
-                    profiles_dir=self.profiles_dir,
-                )
+                self.sys_settings["tray_enabled"] = self._tray_enabled
                 if self._tray_controller is not None and not self._tray_cli_disabled:
                     if want_tray:
                         controller_to_start = self._tray_controller
@@ -1839,6 +2077,68 @@ class BridgeState:
                     if want_tray
                     else "Icono System Tray OCULTADO (puente HTTP/RAM activo)"
                 )
+
+            if has_startup:
+                if not new_policy.enabled:
+                    self._startup_state = replace(
+                        self._startup_state,
+                        status="ready",
+                        policy=new_policy,
+                        applied=False,
+                        animation_writes_blocked=False,
+                        reason="desactivado",
+                        last_error="",
+                    )
+                    self._startup_light_resolved = True
+                    with self._anim_lock:
+                        self._mark_anim_dirty_locked()
+                    self._anim_wakeup.set()
+                    self.sys_settings["startup_lighting"] = new_policy.to_dict()
+                    save_system_settings_store(self.sys_settings, profiles_dir=self.profiles_dir)
+                elif self._client is not None and self._last_connected is True:
+                    try:
+                        self._run_startup_light_transaction_locked(
+                            self._client,
+                            new_policy,
+                            is_initial=False,
+                            emit_events=False,
+                        )
+                    except Exception as exc:
+                        self._tray_enabled = prev_tray_enabled
+                        self.sys_settings = prev_sys_settings
+                        controller_to_start = None
+                        controller_to_stop = None
+                        if autostart_changed:
+                            try:
+                                self._autostart_provider(
+                                    "install" if prev_autostart_installed else "uninstall"
+                                )
+                            except Exception:
+                                pass
+                            self._autostart_cache = prev_autostart_cache
+                        rollback_exc = exc
+                else:
+                    self._startup_state = replace(
+                        self._startup_state,
+                        status="pending",
+                        policy=new_policy,
+                        applied=False,
+                        connected=False,
+                        animation_writes_blocked=True,
+                        reason="esperando_primer_hid",
+                        last_error="",
+                    )
+                    self._startup_light_resolved = False
+                    self.sys_settings["startup_lighting"] = new_policy.to_dict()
+                    save_system_settings_store(self.sys_settings, profiles_dir=self.profiles_dir)
+            elif want_tray is not None:
+                save_system_settings_store(self.sys_settings, profiles_dir=self.profiles_dir)
+
+        if rollback_exc is not None:
+            reverted = self.get_system_payload(refresh=False)
+            self.bus.publish("system_updated", reverted)
+            self.bus.publish("status", self.get_status(force_refresh=False))
+            raise rollback_exc
 
         if controller_to_stop is not None:
             controller_to_stop.stop()
@@ -1981,6 +2281,13 @@ class BridgeState:
                 kb_caps = client.get_keyboard_capabilities()
                 ov_supported = bool(kb_caps & (1 << 5))
 
+                if (
+                    prev_connected is None
+                    and not self._startup_light_resolved
+                    and not self._resolving_startup_light
+                ):
+                    self._resolve_startup_light_locked(client, bool(ov_supported))
+
                 resync_tx = 0
                 restored_l0 = False
                 if ov_supported and (just_reconnected or force_reconnect_resync):
@@ -2119,7 +2426,7 @@ class BridgeState:
                             },
                         )
                     emit_event = True
-                elif prev_connected is None:
+                elif prev_connected is None and not self._resolving_startup_light:
                     self.append_log(
                         "INFO",
                         "HID",
@@ -4650,8 +4957,19 @@ class BridgeRequestHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": f"Endpoint POST desconocido: {route}"})
         except (XapDeviceNotFoundError, XapDisconnectedError) as exc:
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": str(exc)})
+        except StartupLightingVerificationError as exc:
+            self._send_json(
+                HTTPStatus.CONFLICT,
+                {"error": "VERIFICACION_FALLIDA", "detail": str(exc)},
+            )
         except (ValueError, XapHidError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+        except Exception as exc:
+            self.log_error(f"POST {route} falló: {exc!r}")
+            self._send_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                {"error": "ERROR_INTERNO", "detail": "Fallo inesperado; véase log del puente."},
+            )
 
 
 def _configure_stdio_streams(log_file: str | None) -> Any:

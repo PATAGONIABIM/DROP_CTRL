@@ -2142,6 +2142,10 @@ class TestBridgeAnimationsHttpAndTray(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.profiles_dir = Path(self._tmp.name)
+        (self.profiles_dir / "system_settings.local.json").write_text(
+            json.dumps({"startup_lighting": {"enabled": False}}),
+            encoding="utf-8",
+        )
         self.transport = _DisconnectableAnimationTransport()
         self.audio_backend = _FakeAudioBackend()
         self.audio_monitor = WindowsAudioMonitor(backend=self.audio_backend)

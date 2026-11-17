@@ -65,6 +65,22 @@ class StartupLightingPolicy:
 
 
 @dataclass(frozen=True)
+class StartupLightingState:
+    """Estado runtime observable de la política de iluminación de arranque."""
+
+    status: str
+    policy: StartupLightingPolicy
+    preset_id: str = ""
+    preset_title: str = ""
+    applied: bool = False
+    connected: bool = False
+    animation_writes_blocked: bool = False
+    reason: str = ""
+    last_error: str = ""
+    attempts: int = 0
+
+
+@dataclass(frozen=True)
 class CompositorLayerSnapshot:
     """Copia inmutable de una capa lógica del FrameCompositor."""
 

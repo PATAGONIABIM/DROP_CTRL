@@ -32,6 +32,10 @@ class TestMultiLayerApiAndKeymap(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
         self.profiles_dir = Path(self._tmp.name)
+        (self.profiles_dir / "system_settings.local.json").write_text(
+            json.dumps({"startup_lighting": {"enabled": False}}),
+            encoding="utf-8",
+        )
         self.transport = FakeXapTransport()
         # Simula capa base L0 con color previo en RAM
         self.transport.overlay_pixels[0][0] = RgbaPixel(255, 59, 48, 255)

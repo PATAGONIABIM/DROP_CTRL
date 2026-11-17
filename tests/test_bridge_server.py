@@ -6,6 +6,7 @@ import http.client
 import json
 from pathlib import Path
 import sys
+import tempfile
 import threading
 import unittest
 from urllib.error import HTTPError
@@ -30,6 +31,12 @@ from test_xap_hid import FakeXapTransport  # noqa: E402
 
 class TestBridgeServer(unittest.TestCase):
     def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.profiles_dir = Path(self._tmp.name)
+        (self.profiles_dir / "system_settings.local.json").write_text(
+            json.dumps({"startup_lighting": {"enabled": False}}),
+            encoding="utf-8",
+        )
         self.transport = FakeXapTransport()
         self.state = BridgeState(
             client_factory=lambda: CtrlV2XapClient(transport=self.transport),
@@ -41,6 +48,7 @@ class TestBridgeServer(unittest.TestCase):
                 "usage": 0x0058,
             },
             all_interfaces_probe=lambda *_args: [],
+            profiles_dir=self.profiles_dir,
         )
         self.server = CtrlBridgeServer(
             self.state,
@@ -57,6 +65,7 @@ class TestBridgeServer(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2.0)
+        self._tmp.cleanup()
 
     def _get_json(self, path: str) -> tuple[int, dict]:
         with urlopen(f"http://127.0.0.1:{self.port}{path}", timeout=3.0) as res:

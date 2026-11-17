@@ -11,7 +11,10 @@ import struct
 import sys
 import tempfile
 import threading
+import time
+from typing import Any
 import unittest
+import urllib.error
 import urllib.request
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -31,6 +34,7 @@ from src.icon import badge_bgra_dwords, badge_rgba, favicon_ico_bytes  # noqa: E
 from src.startup_lighting import (  # noqa: E402
     DEFAULT_STARTUP_PRESET,
     StartupLightingPolicy,
+    StartupLightingState,
     StartupLightingVerificationError,
     capture_startup_lighting_snapshot,
     neutralize_matrix_config,
@@ -38,6 +42,9 @@ from src.startup_lighting import (  # noqa: E402
     verify_startup_lighting,
 )
 from src.tray import _create_badge_icon  # noqa: E402
+from src.animations import AnimationTrack, built_in_animation_presets, save_animations_store  # noqa: E402
+from src.compositor import load_lighting_preset  # noqa: E402
+from src.monitors.audio_monitor import AudioVolumeSnapshot, WindowsAudioMonitor  # noqa: E402
 from src.xap_hid import (  # noqa: E402
     LED_COUNT,
     OVERLAY_LAYER_COUNT,
@@ -67,13 +74,19 @@ class _FakeStartupTransport(FakeXapTransport):
         super().__init__()
         self.connected = True
         self.route_failures: dict[tuple[int, ...], list[int]] = {}
-        self.corrupt_overlay_read_once: tuple[int, int, RgbaPixel] | None = None
+        self.write_seq = 0
+        self.corrupt_overlay_read_once: tuple[int, int, RgbaPixel, int] | None = None
 
     def disconnect(self) -> None:
         self.connected = False
 
     def reconnect(self) -> None:
         self.connected = True
+
+    def arm_corrupt_overlay_read_after_write(
+        self, layer: int, led_idx: int, pixel: RgbaPixel
+    ) -> None:
+        self.corrupt_overlay_read_once = (layer, led_idx, pixel, self.write_seq)
 
     def fail_route(
         self,
@@ -99,13 +112,22 @@ class _FakeStartupTransport(FakeXapTransport):
             return failures.pop(0), b""
         st, raw = super().query_route(routes, data=data, timeout_ms=timeout_ms)
         if (
+            st == XapStatus.SUCCESS
+            and route_key
+            in (
+                (XapSubsystem.KEYBOARD, KeyboardRoute.SET_MULTIPLE_RGB_OVERLAY_LEDS),
+                (XapSubsystem.LIGHTING, 0x04, RgbMatrixRoute.SET_CONFIG),
+            )
+        ):
+            self.write_seq += 1
+        if (
             self.corrupt_overlay_read_once is not None
             and route_key == (XapSubsystem.KEYBOARD, KeyboardRoute.GET_MULTIPLE_RGB_OVERLAY_LEDS)
             and st == XapStatus.SUCCESS
         ):
-            target_layer, target_idx, fake_px = self.corrupt_overlay_read_once
+            target_layer, target_idx, fake_px, min_write_seq = self.corrupt_overlay_read_once
             layer, count = data[0], data[1]
-            if layer == target_layer:
+            if layer == target_layer and self.write_seq > min_write_seq:
                 buf = bytearray(raw)
                 for slot in range(count):
                     if data[2 + slot] == target_idx:
@@ -489,6 +511,436 @@ class TestSharedPresetApplication(unittest.TestCase):
             finally:
                 state.bus.unsubscribe(sub_id)
                 state.close()
+
+
+class _FakeAudioBackend:
+    def __init__(self, level: float = 0.5, muted: bool = False) -> None:
+        self.level = level
+        self.muted = muted
+
+    def read_volume(self) -> tuple[float, bool]:
+        return self.level, self.muted
+
+    def close(self) -> None:
+        return None
+
+
+class _Harness:
+    def __init__(
+        self,
+        root: Path,
+        settings: dict[str, Any] | None = None,
+        *,
+        seed_preset: bool = True,
+        autostart_provider: Any = None,
+        tray_controller: Any = None,
+        audio_monitor: WindowsAudioMonitor | None = None,
+    ) -> None:
+        if seed_preset:
+            _seed_default_preset(root)
+        if settings is not None:
+            save_system_settings_store(settings, root)
+        self.transport = _FakeStartupTransport()
+        self.state = BridgeState(
+            client_factory=lambda: CtrlV2XapClient(transport=self.transport),
+            interface_probe=lambda *_args: (
+                {
+                    "vid": 0x359B,
+                    "pid": 0x0009,
+                    "version": 0x0200,
+                    "usage_page": 0xFF51,
+                    "usage": 0x0058,
+                }
+                if self.transport.connected
+                else None
+            ),
+            all_interfaces_probe=lambda *_args: [],
+            autostart_provider=autostart_provider,
+            tray_controller=tray_controller,
+            audio_monitor=audio_monitor,
+            profiles_dir=root,
+        )
+
+    def close(self) -> None:
+        self.state.close()
+
+
+def _make_server(harness: _Harness) -> tuple[CtrlBridgeServer, threading.Thread]:
+    server = CtrlBridgeServer(
+        harness.state,
+        host="127.0.0.1",
+        port=0,
+        auth_token="",
+        poll_interval_s=0.0,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread
+
+
+class TestStartupLightingRuntime(unittest.TestCase):
+    def test_first_hid_applies_preset_only_in_ram(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = _Harness(Path(tmp))
+            try:
+                payload = harness.state.get_system_payload(refresh=False)
+                self.assertEqual(payload["startup_lighting"]["state"], "pending")
+                self.assertTrue(payload["startup_lighting"]["animation_writes_blocked"])
+
+                status = harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                self.assertTrue(status["connected"])
+                payload = harness.state.get_system_payload(refresh=False)
+                self.assertEqual(payload["startup_lighting"]["state"], "ready")
+                self.assertTrue(payload["startup_lighting"]["applied"])
+                self.assertFalse(payload["startup_lighting"]["animation_writes_blocked"])
+                self.assertEqual(payload["startup_lighting"]["preset"], "lighting_nec_2_capas")
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+                loaded = load_lighting_preset("lighting_nec_2_capas", profiles_dir=Path(tmp))
+                self.assertEqual(harness.transport.overlay_pixels[0][0], loaded["pixels"][0])
+            finally:
+                harness.close()
+
+    def test_disabled_policy_starts_ready_without_modifying_hid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = _Harness(
+                Path(tmp),
+                {
+                    "schema": "ctrl_studio_system_v1",
+                    "tray_enabled": True,
+                    "startup_lighting": {
+                        "enabled": False,
+                        "preset": "lighting_nec_2_capas",
+                        "neutralize_rgb_matrix": False,
+                    },
+                },
+            )
+            try:
+                payload = harness.state.get_system_payload(refresh=False)
+                self.assertEqual(payload["startup_lighting"]["state"], "ready")
+                self.assertFalse(payload["startup_lighting"]["applied"])
+                self.assertFalse(payload["startup_lighting"]["animation_writes_blocked"])
+
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                self.assertFalse(harness.transport.layer_enables[0])
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+            finally:
+                harness.close()
+
+    def test_neutralize_matrix_when_requested_and_noop_when_already_disabled(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = _Harness(
+                root,
+                {
+                    "schema": "ctrl_studio_system_v1",
+                    "tray_enabled": True,
+                    "startup_lighting": {
+                        "enabled": True,
+                        "preset": "lighting_nec_2_capas",
+                        "neutralize_rgb_matrix": True,
+                    },
+                },
+            )
+            try:
+                harness.transport.rgb_matrix = RgbMatrixConfig(
+                    enable=True, mode=1, hue=0, sat=0, val=191, speed=7, flags=3
+                )
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                cfg = CtrlV2XapClient(transport=harness.transport).get_rgb_matrix_config()
+                self.assertFalse(cfg.enable)
+                self.assertEqual(
+                    (cfg.mode, cfg.hue, cfg.sat, cfg.val, cfg.speed, cfg.flags),
+                    (1, 0, 0, 191, 7, 3),
+                )
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+
+                # Si la matriz ya está deshabilitada, no debe escribir SET_CONFIG
+                harness.transport.calls.clear()
+                harness.state.update_system_settings(
+                    {"startup_lighting": {"preset": "lighting_nec_2_capas", "neutralize_rgb_matrix": True}}
+                )
+                set_matrix_calls = [
+                    c
+                    for c in harness.transport.calls
+                    if c[0] == (XapSubsystem.LIGHTING, 0x04, RgbMatrixRoute.SET_CONFIG)
+                ]
+                self.assertEqual(set_matrix_calls, [])
+            finally:
+                harness.close()
+
+    def test_unreadable_matrix_marks_initial_startup_degraded(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = _Harness(
+                root,
+                {
+                    "schema": "ctrl_studio_system_v1",
+                    "tray_enabled": True,
+                    "startup_lighting": {
+                        "enabled": True,
+                        "preset": "lighting_nec_2_capas",
+                        "neutralize_rgb_matrix": True,
+                    },
+                },
+            )
+            try:
+                # 1a lectura en snapshot + 2a lectura en refresh_status si aplica
+                harness.transport.fail_route(
+                    (XapSubsystem.LIGHTING, 0x04, RgbMatrixRoute.GET_CONFIG),
+                    status=XapStatus.FAILED,
+                    times=1,
+                )
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                sl = harness.state.get_system_payload(refresh=False)["startup_lighting"]
+                self.assertEqual(sl["state"], "degraded")
+                self.assertTrue(sl["applied"])
+                self.assertFalse(sl["animation_writes_blocked"])
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+            finally:
+                harness.close()
+
+    def test_reconnect_restores_session_without_reloading_preset(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = _Harness(Path(tmp))
+            calls = {"apply_helper": 0}
+            orig_helper = harness.state._apply_lighting_preset_locked
+
+            def counted(*args, **kwargs):
+                calls["apply_helper"] += 1
+                return orig_helper(*args, **kwargs)
+
+            harness.state._apply_lighting_preset_locked = counted  # type: ignore[method-assign]
+            try:
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                self.assertEqual(calls["apply_helper"], 1)
+
+                harness.transport.disconnect()
+                harness.state.refresh_status(emit_event=False)
+                harness.transport.reconnect()
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                self.assertEqual(calls["apply_helper"], 1)
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+            finally:
+                harness.close()
+
+    def test_animation_writes_blocked_while_pending_and_preserves_volume_osd_dual_layer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            vol_dict = dict(built_in_animation_presets()["volume_f1_f12_osd"])
+            vol_dict["params"] = {**vol_dict["params"], "display_mode": "always"}
+            vol_track = AnimationTrack.from_dict(vol_dict)
+            save_animations_store(
+                [vol_track],
+                touch_reactive_enabled=True,
+                target_fps=30,
+                profiles_dir=root,
+            )
+            audio = WindowsAudioMonitor(backend=_FakeAudioBackend(level=0.5, muted=False))
+            harness = _Harness(root, audio_monitor=audio)
+            try:
+                # Mientras está pending, _step_animation_tick no debe escribir en HID
+                harness.transport.calls.clear()
+                harness.state._sample_audio_into_engine()
+                harness.state._step_animation_tick(time.monotonic(), emit_sse=False)
+                hid_writes_while_pending = [
+                    c
+                    for c in harness.transport.calls
+                    if c[0]
+                    in (
+                        (XapSubsystem.KEYBOARD, KeyboardRoute.SET_MULTIPLE_RGB_OVERLAY_LEDS),
+                        (XapSubsystem.KEYBOARD, KeyboardRoute.SET_RGB_OVERLAY_LAYER_ENABLE),
+                    )
+                ]
+                self.assertEqual(hid_writes_while_pending, [])
+
+                # Al resolver el primer HID, se aplica el preset y luego se desbloquea el OSD dual L0+L1
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                sl = harness.state.get_system_payload(refresh=False)["startup_lighting"]
+                self.assertEqual(sl["state"], "ready")
+                self.assertFalse(sl["animation_writes_blocked"])
+
+                harness.state._sample_audio_into_engine()
+                harness.state._step_animation_tick(time.monotonic(), emit_sse=False)
+                self.assertTrue(harness.transport.layer_enables[0])
+                self.assertTrue(harness.transport.layer_enables[1])
+                self.assertGreater(harness.transport.overlay_pixels[1][1].a, 0)
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+            finally:
+                harness.close()
+
+
+class TestStartupLightingHttpAndRollback(unittest.TestCase):
+    def post(self, port: int, path: str, body: dict[str, Any]) -> tuple[int, dict[str, Any]]:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=3.0) as res:
+            return res.status, json.loads(res.read().decode("utf-8"))
+
+    def get(self, port: int, path: str) -> tuple[int, dict[str, Any]]:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3.0) as res:
+            return res.status, json.loads(res.read().decode("utf-8"))
+
+    def test_http_change_is_immediate_and_rollback_preserves_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = _Harness(root)
+            server, thread = _make_server(harness)
+            port = server.server_port
+            try:
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                committed = harness.state.get_system_payload(refresh=False)["startup_lighting"]
+                self.assertEqual(committed["state"], "ready")
+
+                st, payload = self.post(
+                    port,
+                    "/api/system",
+                    {
+                        "startup_lighting": {
+                            "preset": "lighting_nec_2_capas",
+                            "neutralize_rgb_matrix": True,
+                        }
+                    },
+                )
+                self.assertEqual(st, 200)
+                self.assertTrue(payload["startup_lighting"]["neutralize_rgb_matrix"])
+                self.assertFalse(harness.transport.rgb_matrix.enable)
+
+                before = harness.state.get_system_payload(refresh=False)["startup_lighting"]
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    self.post(
+                        port,
+                        "/api/system",
+                        {"startup_lighting": {"preset": "preset_inexistente"}},
+                    )
+                self.assertEqual(ctx.exception.code, 400)
+                ctx.exception.close()
+
+                after = harness.state.get_system_payload(refresh=False)["startup_lighting"]
+                self.assertEqual(after["preset"], before["preset"])
+                self.assertEqual(after["state"], before["state"])
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2.0)
+
+    def test_error_codes_validation_offline_disconnect_verification_and_internal(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            autostart_state = {"installed": False}
+
+            def fake_auto(action: str) -> dict[str, Any]:
+                if action == "install":
+                    autostart_state["installed"] = True
+                elif action == "uninstall":
+                    autostart_state["installed"] = False
+                return {"installed": autostart_state["installed"], "method": "Shortcut", "supported": True}
+
+            harness = _Harness(root, autostart_provider=fake_auto)
+            server, thread = _make_server(harness)
+            port = server.server_port
+            try:
+                # 400 por tipo inválido
+                with self.assertRaises(urllib.error.HTTPError) as bad:
+                    self.post(port, "/api/system", {"startup_lighting": {"enabled": "si"}})
+                self.assertEqual(bad.exception.code, 400)
+                bad.exception.close()
+
+                # Conectar HID -> estado comprometido "ready", luego verificar fallo 409 con rollback total
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                harness.transport.rgb_matrix = RgbMatrixConfig(
+                    enable=True, mode=2, hue=120, sat=255, val=191, speed=128, flags=255
+                )
+                harness.transport.arm_corrupt_overlay_read_after_write(0, 0, RgbaPixel(1, 2, 3, 255))
+                with self.assertRaises(urllib.error.HTTPError) as conflict:
+                    self.post(
+                        port,
+                        "/api/system",
+                        {
+                            "autostart": True,
+                            "tray_enabled": False,
+                            "startup_lighting": {"neutralize_rgb_matrix": True},
+                        },
+                    )
+                self.assertEqual(conflict.exception.code, 409)
+                conflict.exception.close()
+                # Rollback restauró autostart, tray_enabled, matriz y selección
+                self.assertFalse(autostart_state["installed"])
+                sys_after_409 = harness.state.get_system_payload(refresh=False)
+                self.assertTrue(sys_after_409["tray_enabled"])
+                self.assertFalse(sys_after_409["startup_lighting"]["neutralize_rgb_matrix"])
+                self.assertTrue(harness.transport.rgb_matrix.enable)
+                self.assertEqual(sys_after_409["startup_lighting"]["state"], "ready")
+                self.assertTrue(sys_after_409["startup_lighting"]["last_error"])
+
+                # 503 si el teclado estaba conectado y se desconecta durante la transacción
+                harness.transport.disconnect()
+                with self.assertRaises(urllib.error.HTTPError) as offline:
+                    self.post(port, "/api/system", {"startup_lighting": {"enabled": True}})
+                self.assertEqual(offline.exception.code, 503)
+                offline.exception.close()
+
+                # Si el teclado ya estaba desconectado, guardar enabled=True devuelve 200 con state="pending" (Spec 8.3)
+                harness.state.refresh_status(emit_event=False)
+                st_off, off_payload = self.post(
+                    port,
+                    "/api/system",
+                    {"startup_lighting": {"enabled": True, "preset": "lighting_nec_2_capas"}},
+                )
+                self.assertEqual(st_off, 200)
+                self.assertEqual(off_payload["startup_lighting"]["state"], "pending")
+
+                # 500 ante excepción inesperada sin filtrar trazas
+                harness.transport.reconnect()
+                harness.state.refresh_status(sync_pixels=True, emit_event=False)
+                orig_apply = harness.state._apply_lighting_preset_locked
+                harness.state._apply_lighting_preset_locked = lambda *_a, **_kw: (_ for _ in ()).throw(
+                    RuntimeError("secret_internal_trace_boom")
+                )  # type: ignore[method-assign]
+                try:
+                    with self.assertRaises(urllib.error.HTTPError) as internal:
+                        self.post(port, "/api/system", {"startup_lighting": {"enabled": True}})
+                    self.assertEqual(internal.exception.code, 500)
+                    err_body = json.loads(internal.exception.read().decode("utf-8"))
+                    self.assertEqual(err_body["error"], "ERROR_INTERNO")
+                    self.assertNotIn("Traceback", json.dumps(err_body))
+                    self.assertNotIn("secret_internal_trace_boom", json.dumps(err_body))
+                finally:
+                    harness.state._apply_lighting_preset_locked = orig_apply  # type: ignore[method-assign]
+                self.assertEqual(harness.transport.eeprom_saves, 0)
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2.0)
+
+    def test_single_system_updated_and_status_on_web_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            harness = _Harness(Path(tmp))
+            harness.state.refresh_status(sync_pixels=True, emit_event=False)
+            sub_id, bus_q = harness.state.bus.subscribe()
+            server, thread = _make_server(harness)
+            port = server.server_port
+            try:
+                _drain_bus(bus_q)
+                st, _payload = self.post(
+                    port,
+                    "/api/system",
+                    {"startup_lighting": {"preset": "lighting_nec_2_capas", "neutralize_rgb_matrix": True}},
+                )
+                self.assertEqual(st, 200)
+                events = [e["event"] for e in _drain_bus(bus_q)]
+                self.assertEqual(events.count("system_updated"), 1)
+                self.assertEqual(events.count("status"), 1)
+                self.assertEqual(events.count("overlay_updated"), 0)
+            finally:
+                harness.state.bus.unsubscribe(sub_id)
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=2.0)
 
 
 if __name__ == "__main__":
