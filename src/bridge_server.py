@@ -17,6 +17,7 @@ from pathlib import Path
 import queue
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from typing import Any, Callable
@@ -84,6 +85,7 @@ from src.config import (
     load_config,
     parse_env_file,
 )
+from src.startup_lighting import StartupLightingPolicy
 from src.xap_hid import (
     HARDWARE_LAYER_NAMES,
     KEY_LED_COUNT,
@@ -114,18 +116,46 @@ WEB_DIR = (PROJECT_ROOT / "web").resolve()
 SYSTEM_SETTINGS_FILENAME = "system_settings.local.json"
 
 
+def _normalize_startup_lighting_dict(
+    raw_sl: object,
+    *,
+    strict: bool,
+) -> dict[str, Any]:
+    """Normaliza `startup_lighting` conservando subclaves desconocidas si es dict válido."""
+    if raw_sl is None:
+        return StartupLightingPolicy().to_dict()
+    try:
+        policy = StartupLightingPolicy.from_dict(raw_sl)
+    except ValueError:
+        if strict:
+            raise
+        return StartupLightingPolicy().to_dict()
+    normalized = dict(raw_sl) if isinstance(raw_sl, dict) else {}
+    normalized.update(policy.to_dict())
+    return normalized
+
+
 def load_system_settings_store(profiles_dir: Path | None = None) -> dict[str, Any]:
-    """Carga preferencias locales de bandeja/sistema (archivo gitignorado)."""
+    """Carga preferencias locales conservando claves desconocidas y con fallback seguro."""
     root = (profiles_dir or PROFILES_DIR).resolve()
     target = (root / SYSTEM_SETTINGS_FILENAME).resolve()
-    settings: dict[str, Any] = {"tray_enabled": True}
+    settings: dict[str, Any] = {
+        "schema": "ctrl_studio_system_v1",
+        "tray_enabled": True,
+        "startup_lighting": StartupLightingPolicy().to_dict(),
+    }
     if target.is_file():
         try:
             raw = json.loads(target.read_text(encoding="utf-8"))
-            if isinstance(raw, dict) and "tray_enabled" in raw:
-                settings["tray_enabled"] = bool(raw["tray_enabled"])
         except (OSError, json.JSONDecodeError):
-            pass
+            return settings
+        if isinstance(raw, dict):
+            settings.update(raw)
+            settings["tray_enabled"] = bool(raw.get("tray_enabled", True))
+            settings["startup_lighting"] = _normalize_startup_lighting_dict(
+                raw.get("startup_lighting"),
+                strict=False,
+            )
     return settings
 
 
@@ -133,14 +163,32 @@ def save_system_settings_store(
     settings: dict[str, Any],
     profiles_dir: Path | None = None,
 ) -> Path:
+    """Escribe preferencias locales mediante reemplazo atómico en el mismo directorio."""
     root = (profiles_dir or PROFILES_DIR).resolve()
     root.mkdir(parents=True, exist_ok=True)
     target = (root / SYSTEM_SETTINGS_FILENAME).resolve()
-    payload = {
-        "schema": "ctrl_studio_system_v1",
-        "tray_enabled": bool(settings.get("tray_enabled", True)),
-    }
-    target.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    payload = dict(settings)
+    payload.setdefault("schema", "ctrl_studio_system_v1")
+    payload["tray_enabled"] = bool(settings.get("tray_enabled", True))
+    payload["startup_lighting"] = _normalize_startup_lighting_dict(
+        settings.get("startup_lighting"),
+        strict=True,
+    )
+
+    fd, tmp_name = tempfile.mkstemp(prefix=".system_settings.", suffix=".tmp", dir=str(root))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, indent=2, ensure_ascii=False)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
     return target
 
 
